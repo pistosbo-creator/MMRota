@@ -1,0 +1,163 @@
+<resources>
+    <string name="app_name">MMRota</string>
+    <string name="app_short_name">MMRota</string>
+    <string name="app_author">por Rafael Breviglieri</string>
+
+    <!-- Permissions -->
+    <string name="permission_location_rationale">Este aplicativo precisa de acesso à localização para calcular distâncias e ganhos das corridas.</string>
+    <string name="permission_notification_rationale">Notificações são necessárias para alertar sobre novas ofertas de corrida.</string>
+    <string name="permission_overlay_rationale">Sobreposição é necessária para mostrar informações da corrida enquanto você dirige.</string>
+
+    <!-- Home Screen -->
+    <string name="new_ride">Nova Corrida</string>
+    <string name="accept">Aceitar</string>
+    <string name="reject">Recusar</string>
+    <string name="today_summary">Resumo de Hoje</string>
+    <string name="recent_rides">Corridas Recentes</string>
+    <string name="no_rides_yet">Nenhuma corrida registrada ainda</string>
+    <string name="simulate_ride">Simular Corrida</string>
+
+    <!-- Ride Details -->
+    <string name="ride_details">Detalhes da Corrida</string>
+    <string name="financial_details">Detalhes Financeiros</string>
+    <string name="pickup_location">Origem</string>
+    <string name="dropoff_location">Destino</string>
+    <string name="distance">Distância</string>
+    <string name="duration">Duração</string>
+    <string name="passenger_rating">Nota do Passageiro</string>
+    <string name="surge_multiplier">Multiplicador de Surto</string>
+    <string name="gross_earnings">Ganho Bruto</string>
+    <string name="earnings_per_km">Por km</string>
+    <string name="earnings_per_hour">Por hora</string>
+    <string name="operational_cost">Custo Operacional</string>
+    <string name="cost_per_km">Custo por km</string>
+    <string name="net_profit">Lucro Líquido</string>
+    <string name="status">Status</string>
+    <string name="rejection_reason">Motivo da Recusa</string>
+    <string name="timestamp">Recebida em</string>
+
+    <!-- Profitability Levels -->
+    <string name="profitability_high">Excelente</string>
+    <string name="profitability_medium">Bom</string>
+    <string name="profitability_low">Baixo</string>
+    <string name="profitability_loss">Prejuízo</string>
+
+    <!-- Settings -->
+    <string name="settings">Configurações</string>
+    <string name="vehicle_costs">Custos do Veículo</string>
+    <string name="minimum_thresholds">Limites Mínimos</string>
+    <string name="auto_reject_filters">Filtros de Recusa Automática</string>
+    <string name="platforms">Plataformas</string>
+    <string name="display">Exibição</string>
+    <string name="notifications">Notificações</string>
+    <string name="overlay">Sobreposição</string>
+    <string name="auto_pause">Pausa Automática</string>
+    <string name="advanced">Avançado</string>
+
+    <!-- Vehicle Costs -->
+    <string name="fuel_price">Preço do combustível</string>
+    <string name="vehicle_consumption">Consumo do veículo</string>
+    <string name="maintenance_cost">Manutenção por km</string>
+    <string name="insurance_cost">Seguro mensal</string>
+    <string name="depreciation_cost">Depreciação por km</string>
+    <string name="other_fixed_costs">Outros custos fixos mensais</string>
+
+    <!-- Thresholds -->
+    <string name="min_earnings_per_km">Ganho mínimo por km</string>
+    <string name="min_earnings_per_hour">Ganho mínimo por hora</string>
+    <string name="min_passenger_rating">Nota mínima do passageiro</string>
+    <string name="min_net_profit">Lucro líquido mínimo</string>
+    <string name="max_pickup_distance">Distância máxima de busca</string>
+
+    <!-- Auto Reject -->
+    <string name="auto_reject_enabled">Recusa automática ativada</string>
+    <string name="auto_reject_low_earnings_km">Recusar ganho por km baixo</string>
+    <string name="auto_reject_low_earnings_hour">Recusar ganho por hora baixo</string>
+    <string name="auto_reject_low_rating">Recusar nota do passageiro baixa</string>
+    <string name="auto_reject_low_profit">Recusar lucro líquido negativo/baixo</string>
+    <string name="auto_reject_long_pickup">Recusar busca longa</string>
+    <string name="auto_reject_unfavorable_surge">Recusar surto desfavorável</string>
+
+    <!-- Display -->
+    <string name="show_earnings_per_km">Mostrar ganho por km</string>
+    <string name="show_earnings_per_hour">Mostrar ganho por hora</string>
+    <string name="show_net_profit">Mostrar lucro líquido</string>
+    <string name="show_passenger_rating">Mostrar nota do passageiro</string>
+    <string name="show_pickup_distance">Mostrar distância de busca</string>
+    <string name="dark_theme">Tema escuro</string>
+    <string name="system_theme">Usar tema do sistema</string>
+    <string name="compact_mode">Modo compacto</string>
+
+    <!-- Notifications -->
+    <string name="notifications_enabled">Notificações ativadas</string>
+    <string name="sound_enabled">Som</string>
+    <string name="vibration_enabled">Vibração</string>
+    <string name="show_ride_notification">Mostrar notificação de corrida</string>
+    <string name="show_summary_notification">Mostrar resumo periódico</string>
+
+    <!-- Overlay -->
+    <string name="overlay_enabled">Overlay ativado</string>
+
+    <!-- Auto Pause -->
+    <string name="auto_pause_enabled">Pausa automática ativada</string>
+    <string name="pause_uber">Pausar Uber</string>
+    <string name="pause_99">Pausar 99</string>
+    <string name="pause_delay">Delay de pausa (segundos)</string>
+
+    <!-- Advanced -->
+    <string name="debug_mode">Modo debug</string>
+    <string name="gps_update_interval">Intervalo de atualização GPS (ms)</string>
+
+    <!-- Statistics -->
+    <string name="statistics">Estatísticas</string>
+    <string name="overview">Visão Geral</string>
+    <string name="daily_history">Histórico Diário</string>
+    <string name="monthly_summary">Resumo Mensal</string>
+    <string name="total_rides">Corridas</string>
+    <string name="total_distance">Distância</string>
+    <string name="working_days">Dias trabalhados</string>
+    <string name="gross_total">Bruto</string>
+    <string name="net_total">Líquido</string>
+    <string name="profit_margin">Margem</string>
+    <string name="avg_per_km">Méd. km</string>
+    <string name="avg_per_hour">Méd. hora</string>
+    <string name="avg_rating">Nota méd.</string>
+    <string name="acceptance_rate">Taxa Aceitação</string>
+    <string name="auto_rejections">Recusas Auto</string>
+    <string name="best_ride">Melhor Corrida</string>
+
+    <!-- Export -->
+    <string name="export_data">Exportar Dados</string>
+    <string name="export_format">Formato de Exportação</string>
+    <string name="export_frequency">Frequência de Exportação Automática</string>
+    <string name="export_options">Opções de Exportação</string>
+    <string name="export_rides">Corridas detalhadas</string>
+    <string name="export_daily_summaries">Resumos diários</string>
+    <string name="export_settings">Configurações</string>
+    <string name="export_all">Tudo (backup completo)</string>
+    <string name="auto_export">Exportação Automática</string>
+    <string name="csv_format">CSV</string>
+    <string name="json_format">JSON</string>
+    <string name="excel_format">Excel</string>
+    <string name="daily_frequency">Diário</string>
+    <string name="weekly_frequency">Semanal</string>
+    <string name="monthly_frequency">Mensal</string>
+
+    <!-- Filters -->
+    <string name="filters">Filtros de Recusa</string>
+    <string name="test_filters">Testar Filtros</string>
+    <string name="simulate_test_ride">Simular Corrida de Teste</string>
+
+    <!-- Actions -->
+    <string name="save">Salvar</string>
+    <string name="cancel">Cancelar</string>
+    <string name="back">Voltar</string>
+    <string name="done">Concluído</string>
+    <string name="loading">Carregando…</string>
+    <string name="error">Erro</string>
+    <string name="retry">Tentar novamente</string>
+
+    <!-- Acessibilidade -->
+    <string name="accessibility_service_label">MMRota • Leitor de ofertas</string>
+    <string name="accessibility_service_description">Lê as ofertas de corrida exibidas nos apps de motorista (Uber, 99, inDrive, Bolt) para calcular lucro, custo por km e recusar automaticamente ofertas ruins. Nenhum dado sai do aparelho.</string>
+</resources>
