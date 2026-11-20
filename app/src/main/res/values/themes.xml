@@ -1,0 +1,22 @@
+<resources>
+    <!-- Base application theme - using Compose for theming -->
+    <style name="Theme.MMRota" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <!-- Primary brand color. -->
+        <item name="colorPrimary">@color/green_500</item>
+        <item name="colorPrimaryDark">@color/green_700</item>
+        <item name="colorAccent">@color/teal_500</item>
+        <!-- Status bar color. -->
+        <item name="android:statusBarColor">@color/green_700</item>
+        <!-- Customize your theme here. -->
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">@color/green_500</item>
+    </style>
+
+    <style name="Theme.MMRota.NoActionBar" parent="Theme.MMRota">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+    </style>
+
+    <style name="Theme.MMRota.AppBarOverlay" parent="ThemeOverlay.AppCompat.Dark.ActionBar" />
+    <style name="Theme.MMRota.PopupOverlay" parent="ThemeOverlay.AppCompat.Light" />
+</resources>

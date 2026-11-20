@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Primary Colors (Green) -->
+    <color name="green_50">#E8F5E9</color>
+    <color name="green_100">#C8E6C9</color>
+    <color name="green_200">#A5D6A7</color>
+    <color name="green_300">#81C784</color>
+    <color name="green_400">#66BB6A</color>
+    <color name="green_500">#00B894</color>
+    <color name="green_600">#00A381</color>
+    <color name="green_700">#008D6E</color>
+    <color name="green_800">#00785B</color>
+    <color name="green_900">#00523B</color>
+
+    <!-- Secondary Colors (Teal) -->
+    <color name="teal_50">#E0F2F1</color>
+    <color name="teal_100">#B2DFDB</color>
+    <color name="teal_200">#80CBC4</color>
+    <color name="teal_300">#4DB6AC</color>
+    <color name="teal_400">#26A69A</color>
+    <color name="teal_500">#00CEC9</color>
+    <color name="teal_600">#00B8B3</color>
+    <color name="teal_700">#00A39E</color>
+    <color name="teal_800">#008D88</color>
+    <color name="teal_900">#005251</color>
+
+    <!-- Tertiary Colors (Amber/Yellow) -->
+    <color name="amber_50">#FFF8E1</color>
+    <color name="amber_100">#FFECB3</color>
+    <color name="amber_200">#FFE082</color>
+    <color name="amber_300">#FFD54F</color>
+    <color name="amber_400">#FFCA28</color>
+    <color name="amber_500">#FDCB6E</color>
+    <color name="amber_600">#FBC45E</color>
+    <color name="amber_700">#F9BE4E</color>
+    <color name="amber_800">#F7B83E</color>
+    <color name="amber_900">#F5A623</color>
+
+    <!-- Error Colors (Red) -->
+    <color name="red_50">#FDEDEC</color>
+    <color name="red_100">#FADBD8</color>
+    <color name="red_200">#F5B7B1</color>
+    <color name="red_300">#F1948A</color>
+    <color name="red_400">#EC7063</color>
+    <color name="red_500">#E17055</color>
+    <color name="red_600">#D9654A</color>
+    <color name="red_700">#D05A3F</color>
+    <color name="red_800">#C84F34</color>
+    <color name="red_900">#A93226</color>
+
+    <!-- Platform Colors -->
+    <color name="uber_black">#000000</color>
+    <color name="ninety_nine_orange">#FF6B00</color>
+    <color name="indriver_blue">#00BFFF</color>
+    <color name="bolt_green">#00D4AA</color>
+    <color name="lyft_pink">#FF00BF</color>
+    <color name="cabify_purple">#6C5CE7</color>
+    <color name="maximo_teal">#00CEC9</color>
+
+    <!-- Neutral Colors -->
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+    <color name="gray_50">#FAFAFA</color>
+    <color name="gray_100">#F5F5F5</color>
+    <color name="gray_200">#EEEEEE</color>
+    <color name="gray_300">#E0E0E0</color>
+    <color name="gray_400">#BDBDBD</color>
+    <color name="gray_500">#9E9E9E</color>
+    <color name="gray_600">#757575</color>
+    <color name="gray_700">#616161</color>
+    <color name="gray_800">#424242</color>
+    <color name="gray_900">#212121</color>
+
+    <!-- Surface Colors -->
+    <color name="surface_light">#FFFFFF</color>
+    <color name="surface_dark">#1E1E1E</color>
+    <color name="background_light">#FAFAFA</color>
+    <color name="background_dark">#121212</color>
+    <color name="ic_launcher_background">#0B0B0B</color>
+</resources>

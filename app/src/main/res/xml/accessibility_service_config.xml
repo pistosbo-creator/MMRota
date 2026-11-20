@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Configuração do leitor de ofertas.
+
+  Notas importantes (ver PLANO.md, causas C2/C3):
+  - NÃO use flagRequestTouchExplorationMode: é modo de leitor de tela (TalkBack),
+    altera o toque do aparelho e em várias ROMs deixa a árvore incompleta.
+  - flagIncludeNotImportantViews é obrigatório: sem ela, textos marcados como
+    "não importantes para acessibilidade" são omitidos da árvore.
+  - flagRetrieveInteractiveWindows permite ler janelas de outros apps mesmo quando
+    não são a janela ativa (ex.: cartão do Uber flutuando sobre o Waze).
+  - canTakeScreenshot abre caminho para o OCR de fallback (API 30+).
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeWindowsChanged|typeViewTextChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
+    android:notificationTimeout="120"
+    android:description="@string/accessibility_service_description" />

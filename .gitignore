@@ -1,0 +1,20 @@
+# Gradle / Android build output
+.gradle/
+build/
+app/build/
+.kotlin/
+captures/
+
+# Local machine config
+local.properties
+
+# Node (ferramentas auxiliares)
+node_modules/
+
+# APKs empacotados na raiz (gerados a cada release)
+*.apk
+
+# IDE
+.idea/
+*.iml
+.DS_Store
