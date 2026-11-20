@@ -80,7 +80,6 @@ object OfferProcessor {
 
                 val dao = AppDatabase.getInstance(context).rideDao()
                 dao.insertRide(finalRide)
-                updateTodaySummary(context)
 
                 DiagLog.i(
                     TAG,
@@ -106,6 +105,9 @@ object OfferProcessor {
                     }
                 }
 
+                // Resumo do dia por último: consultar todas as corridas do dia
+                // antes de mostrar o card era o que atrasava a oferta na tela.
+                updateTodaySummary(context)
                 OfferBus.publish(finalRide)
             } catch (e: Exception) {
                 DiagLog.e(TAG, "Falha ao processar oferta [$origin]: ${e.message}", e)

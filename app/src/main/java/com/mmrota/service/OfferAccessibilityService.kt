@@ -498,19 +498,15 @@ class OfferAccessibilityService : AccessibilityService() {
             return true
         }
 
-        // 3) Último recurso: coordenadas estimadas pelo geometry do overlay.
-        if (fresh && target != null && target.estimated) {
-            val rect = if (accept) target.accept else target.reject
-            if (rect != null && tap(rect)) {
-                DiagLog.i(
-                    TAG,
-                    "👆 ${if (accept) "Aceite" else "Recusa"} por estimativa em (${rect.centerX()}, ${rect.centerY()})"
-                )
-                return true
-            }
-        }
-
-        DiagLog.w(TAG, "❌ Botão de ${if (accept) "aceitar" else "recusar"} não encontrado")
+        // Nunca chutar posição: o toque dispara mesmo errando e, no Uber, o lado
+        // direito é o Aceitar — chutar podia aceitar a corrida. Sem coordenadas
+        // reais, pede uma leitura imediata e deixa o chamador tentar de novo.
+        ScreenCaptureService.requestImmediateFrame()
+        DiagLog.w(
+            TAG,
+            "❌ Sem coordenadas reais para ${if (accept) "aceitar" else "recusar"} — " +
+                "pedindo leitura da tela (nó=${fresh && target != null})"
+        )
         return false
     }
 
@@ -582,28 +578,13 @@ class OfferAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Botões não encontrados na árvore (renderizados em Canvas).
-        // Estimativa baseada no geometry do overlay para tentar o toque no canvas.
-        OverlayGeometry.detectCanvasButtons()
-
-        val acceptRect = OverlayGeometry.canvasAcceptRect
-        val rejectRect = OverlayGeometry.canvasRejectRect
-
-        if (acceptRect != null || rejectRect != null) {
-            actionTargets[platform.id] = ActionTarget(
-                platformId = platform.id,
-                accept = acceptRect,
-                reject = rejectRect,
-                capturedAt = System.currentTimeMillis(),
-                estimated = true
-            )
-            DiagLog.i(
-                TAG,
-                "🎯 captureActionTargets: fallback canvas ace=${acceptRect != null} rec=${rejectRect != null}"
-            )
-        } else {
-            DiagLog.w(TAG, "⚠️ captureActionTargets: canvas detection retornou nenhum retângulo")
-        }
+        // Botões renderizados em Canvas: as coordenadas vêm do OCR da captura de
+        // tela (ActionPointStore). Aqui não se estima mais nada — estimativa
+        // errada aceitava a corrida em vez de recusar.
+        DiagLog.i(
+            TAG,
+            "🎯 captureActionTargets: botões fora da árvore — aguardando OCR da captura"
+        )
     }
 
     private fun findActionNode(root: AccessibilityNodeInfo, keywords: List<String>): AccessibilityNodeInfo? {

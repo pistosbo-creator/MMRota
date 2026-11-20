@@ -98,6 +98,9 @@ class RideNotificationListener : NotificationListenerService() {
             ?: return
 
         DiagLog.i(TAG, "📬 [${platform.label}] '${truncate(raw)}'")
+        // A notificação chega junto com o cartão na tela: força uma leitura
+        // agora para o card do MMRota não esperar o próximo ciclo de captura.
+        ScreenCaptureService.requestImmediateFrame()
 
         val offer = parseFromNotification(raw, platform)
         if (offer == null) {
