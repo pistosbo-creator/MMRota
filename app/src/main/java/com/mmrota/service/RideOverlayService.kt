@@ -342,14 +342,26 @@ class RideOverlayService : Service() {
             finishResponse(ride, accept, clicked = false)
             return
         }
+        attemptAction(ride, accept, attempt = 0)
+    }
+
+    /**
+     * Tenta responder até ter as coordenadas reais do botão. Cada falha pede
+     * uma leitura imediata da tela (o OCR leva ~200-400 ms), em vez de tocar
+     * num ponto estimado — que no Uber caía no botão Aceitar.
+     */
+    private fun attemptAction(ride: RideOffer?, accept: Boolean, attempt: Int) {
         uiHandler.postDelayed({
-            val first = tryAction(accept)
-            if (first) {
+            if (tryAction(accept)) {
                 finishResponse(ride, accept, clicked = true)
-            } else {
-                uiHandler.postDelayed({ finishResponse(ride, accept, tryAction(accept)) }, 280L)
+                return@postDelayed
             }
-        }, 170L)
+            if (attempt >= MAX_ACTION_ATTEMPTS) {
+                finishResponse(ride, accept, clicked = false)
+                return@postDelayed
+            }
+            attemptAction(ride, accept, attempt + 1)
+        }, if (attempt == 0) 120L else 220L)
     }
 
     private fun tryAction(accept: Boolean): Boolean = runCatching {
@@ -733,6 +745,8 @@ class RideOverlayService : Service() {
     }
 
     companion object {
+        /** ~1,7 s no pior caso, aguardando as coordenadas reais dos botões. */
+        private const val MAX_ACTION_ATTEMPTS = 8
         private const val ACTION_SHOW = "show_overlay"
         private const val ACTION_HIDE = "hide_overlay"
         private const val ACTION_ACCEPT = "accept_offer"

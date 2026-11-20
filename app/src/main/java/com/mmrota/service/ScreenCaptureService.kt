@@ -56,8 +56,21 @@ class ScreenCaptureService : Service() {
         private const val CHANNEL_ID = "screen_capture"
         private const val NOTIFICATION_ID = 1004
         /** ~2 leituras por segundo: o card precisa aparecer antes da oferta expirar. */
-        private const val FRAME_INTERVAL_MS = 600L
-        private const val MAX_OCR_WIDTH = 1080
+        private const val FRAME_INTERVAL_MS = 450L
+        private const val MAX_OCR_WIDTH = 900
+
+        /** Instância viva, usada para pedir um frame imediato antes de responder. */
+        @Volatile
+        private var instance: ScreenCaptureService? = null
+
+        /**
+         * Pede que o próximo frame seja processado sem esperar o intervalo.
+         * Chamado quando o motorista toca em Aceitar/Recusar e quando um app de
+         * corrida publica notificação: sem isso o card só aparece no próximo ciclo.
+         */
+        fun requestImmediateFrame() {
+            instance?.requestFrameNow()
+        }
 
         const val ACTION_START = "start_screen_capture"
         const val ACTION_STOP = "stop_screen_capture"
@@ -101,12 +114,20 @@ class ScreenCaptureService : Service() {
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.Builder().build())
     private var isProcessing = false
     private var lastFrameAt = 0L
+
+    @Volatile
+    private var frameNowRequested = false
+
+    fun requestFrameNow() {
+        frameNowRequested = true
+    }
     private var width = 0
     private var height = 0
     private var isStopped = false
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         createChannel()
     }
 
@@ -132,6 +153,7 @@ class ScreenCaptureService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        instance = null
         stopCapture()
         super.onDestroy()
     }
@@ -183,10 +205,12 @@ class ScreenCaptureService : Service() {
 
     private fun onFrame(reader: ImageReader) {
         val now = System.currentTimeMillis()
-        if (isProcessing || now - lastFrameAt < FRAME_INTERVAL_MS) {
+        val force = frameNowRequested
+        if (isProcessing || (!force && now - lastFrameAt < FRAME_INTERVAL_MS)) {
             reader.acquireLatestImage()?.close()
             return
         }
+        frameNowRequested = false
         val image = reader.acquireLatestImage() ?: return
         lastFrameAt = now
         isProcessing = true
@@ -258,6 +282,10 @@ class ScreenCaptureService : Service() {
             DiagLog.i(TAG, "Frame do próprio MMRota/sistema descartado (foco=$foreground)")
             return
         }
+        // As coordenadas dos botões são gravadas antes de qualquer validação:
+        // são elas que permitem responder sem chutar posição.
+        val knownPlatform = OfferParser.platformFromText(joined) ?: OfferActionBridge.currentPlatform()
+        if (knownPlatform != null) storeActionPoints(text, frameWidth, cropTop)
         val compact = normalizeForMatch(joined)
         if (OWN_APP_MARKERS.any { compact.contains(it) } ||
             joined.contains("NOVA OFERTA")
@@ -265,7 +293,7 @@ class ScreenCaptureService : Service() {
             DiagLog.i(TAG, "Frame contém marcador do MMRota — descartado")
             return
         }
-        val platform = OfferParser.platformFromText(joined) ?: OfferActionBridge.currentPlatform()
+        val platform = knownPlatform
         val signals = OfferParser.signals(joined)
         DiagLog.snapshot("CAPTURA ${frameWidth}x$frameHeight crop=$cropTop\n${joined.take(1200)}")
         DiagLog.i(TAG, "OCR texto: ${joined.take(320)}")
@@ -283,7 +311,6 @@ class ScreenCaptureService : Service() {
         // Para cenários normais (cartão pós-aceite com botões), exige km + duração.
         if (!needsValue && !signals.hasDistance) return
         if (!OfferParser.isStrongOffer(joined, requireActionButtons = needsValue)) return
-        storeActionPoints(text, frameWidth, cropTop)
         val offer = OfferParser.parse(joined, platform) ?: return
         DiagLog.i(
             TAG,
@@ -299,40 +326,66 @@ class ScreenCaptureService : Service() {
      */
     private fun storeActionPoints(text: Text, frameWidth: Int, cropTop: Int) {
         val scale = if (frameWidth > 0) frameWidth.toFloat() / width else 1f
+        // Os botões ficam na metade inferior da tela. Esse filtro evita pegar o
+        // texto do próprio card do MMRota (no topo) e toasts do sistema.
+        val minY = (height * 0.45f).toInt()
         var accept: Rect? = null
         var reject: Rect? = null
+
         for (block in text.textBlocks) {
             for (line in block.lines) {
-                // Elementos separados = cada botão tem seu próprio retângulo.
                 for (element in line.elements) {
-                    val label = element.text.lowercase()
+                    val raw = element.text.trim()
                     val box = element.boundingBox ?: continue
+                    val label = normalizeForMatch(raw)
+                    if (label.isEmpty() || label.length > 24) continue
+                    // "Recusa enviada ao app" é o nosso próprio toast, não o botão.
+                    if (label.contains("enviadaaoapp") || label.contains("mmrota")) continue
+                    val screen = toScreen(box, scale, cropTop)
+                    if (screen.centerY() < minY || screen.width() < 8 || screen.height() < 8) continue
                     when {
-                        label.contains("aceitar") && label.contains("recusar") -> {
-                            val mid = (box.left + box.right) / 2
-                            reject = toScreen(Rect(box.left, box.top, mid, box.bottom), scale, cropTop)
-                            accept = toScreen(Rect(mid, box.top, box.right, box.bottom), scale, cropTop)
-                        }
-                        label.contains("aceitar") -> accept = toScreen(box, scale, cropTop)
-                        label.contains("recusar") -> reject = toScreen(box, scale, cropTop)
+                        // OCR costuma cortar "Recusar" para "Recusa".
+                        label.contains("recus") || label.contains("rejeit") ||
+                            label.contains("declin") || label.contains("naoaceit") -> reject = screen
+                        label.contains("aceit") -> accept = screen
                     }
                 }
-                // Fallback: linha inteira, mas só quando há um único rótulo.
-                val lineLabel = line.text.lowercase()
+                // Linha com os dois rótulos no mesmo retângulo.
+                val lineLabel = normalizeForMatch(line.text)
                 val lineBox = line.boundingBox
-                if (lineBox != null) {
-                    val hasAccept = lineLabel.contains("aceitar")
-                    val hasReject = lineLabel.contains("recusar")
-                    if (hasAccept && !hasReject && accept == null) {
-                        accept = toScreen(lineBox, scale, cropTop)
-                    }
-                    if (hasReject && !hasAccept && reject == null) {
-                        reject = toScreen(lineBox, scale, cropTop)
-                    }
+                if (lineBox != null && lineLabel.contains("aceit") && lineLabel.contains("recus")) {
+                    val screen = toScreen(lineBox, scale, cropTop)
+                    val mid = (screen.left + screen.right) / 2
+                    reject = Rect(screen.left, screen.top, mid, screen.bottom)
+                    accept = Rect(mid, screen.top, screen.right, screen.bottom)
                 }
             }
         }
+
+        // Se o OCR juntou a barra inteira num retângulo só, separa no meio
+        // (o recusar fica à esquerda e o aceitar à direita).
+        if (accept != null && reject == null && accept!!.width() > width * 0.45f) {
+            val bar = accept!!
+            val mid = bar.centerX()
+            reject = Rect(bar.left, bar.top, mid, bar.bottom)
+            accept = Rect(mid, bar.top, bar.right, bar.bottom)
+        }
+
+        // O botão de recusar do Uber é só um “X”, sem texto: nesse caso ele é o
+        // espelho do Aceitar em relação ao centro da tela.
+        if (accept != null && reject == null) reject = mirrored(accept)
+        if (reject != null && accept == null) accept = mirrored(reject)
+
         ActionPointStore.update(accept, reject)
+    }
+
+    /** Espelha o retângulo em relação ao centro horizontal da tela. */
+    private fun mirrored(rect: Rect): Rect {
+        val size = minOf(rect.width(), rect.height()).coerceAtLeast(24)
+        val half = size / 2
+        val cx = (width - rect.centerX()).coerceIn(half, width - half)
+        val top = (rect.centerY() - half).coerceIn(0, (height - size).coerceAtLeast(0))
+        return Rect(cx - half, top, cx + half, top + size)
     }
 
     private fun toScreen(box: Rect, scale: Float, cropTop: Int): Rect {
