@@ -25,6 +25,19 @@ data class RideOffer(
     val pickupDistanceKm: Double = 0.0,
     val surgeMultiplier: Double = 1.0,
     val timestamp: Long = System.currentTimeMillis(),
+    /** Endereço/rua do embarque quando o cartão da plataforma mostra. */
+    val pickupAddress: String = "",
+    /** Endereço/rua do destino quando o cartão da plataforma mostra. */
+    val dropoffAddress: String = "",
+    /**
+     * O que o motorista fez no app da plataforma — o MMRota só observa, nunca
+     * responde por ele. Ver [RideOutcome].
+     */
+    val outcome: String = RideOutcome.PENDING,
+    /** Quando a decisão foi observada (0 = ainda não decidida). */
+    val decidedAt: Long = 0L,
+    /** Tempo entre o card aparecer e a decisão (ms). */
+    val decisionLatencyMs: Long = 0L,
     val isAccepted: Boolean = false,
     val isRejected: Boolean = false,
     val autoRejected: Boolean = false,
@@ -75,6 +88,40 @@ data class RideOffer(
 
     val formattedPassengerRating: String
         get() = String.format(br, "%.1f ★", passengerRating)
+
+    /** Distância total rodada: buscar o passageiro + a viagem em si. */
+    val totalDistanceKm: Double
+        get() = distanceKm + pickupDistanceKm.coerceAtLeast(0.0)
+
+    /** R$ por km considerando também o trecho até o embarque. */
+    val earningsPerTotalKm: Double
+        get() = if (totalDistanceKm > 0) estimatedEarnings / totalDistanceKm else 0.0
+
+    val formattedEarningsPerTotalKm: String
+        get() = String.format(br, "R$ %.2f/km", earningsPerTotalKm)
+
+    val isDecided: Boolean
+        get() = outcome != RideOutcome.PENDING
+
+    val outcomeLabel: String
+        get() = when (outcome) {
+            RideOutcome.ACCEPTED -> "Aceita"
+            RideOutcome.REJECTED -> "Recusada"
+            RideOutcome.EXPIRED -> "Perdida"
+            else -> "Sem resposta"
+        }
+}
+
+/** Resultado observado da decisão do motorista no app da plataforma. */
+object RideOutcome {
+    /** Oferta exibida, o motorista ainda não decidiu. */
+    const val PENDING = "pendente"
+    /** Ele aceitou no app da plataforma. */
+    const val ACCEPTED = "aceita"
+    /** Ele recusou no app da plataforma. */
+    const val REJECTED = "recusada"
+    /** O card sumiu sem decisão observada (deixou expirar). */
+    const val EXPIRED = "perdida"
 }
 
 @Serializable(with = PlatformSerializer::class)

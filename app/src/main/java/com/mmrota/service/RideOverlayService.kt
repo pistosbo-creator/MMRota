@@ -67,8 +67,32 @@ class RideOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         createNotificationChannel()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        hideOverlay()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+
+    /**
+     * Chamado quando o motorista respondeu no app da plataforma: o card já
+     * cumpriu o papel, então some na hora (e avisa o que foi registrado).
+     */
+    fun onObservedDecision(accepted: Boolean) {
+        uiHandler.post {
+            if (!isVisible) return@post
+            hideOverlay()
+            Toast.makeText(
+                this,
+                if (accepted) "✅ Aceite registrado" else "✅ Recusa registrada",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -78,8 +102,6 @@ class RideOverlayService : Service() {
                 json?.let { Json.decodeFromString(RideOffer.serializer(), it) }
                     ?.also { showOverlay(it) }
             }
-            ACTION_ACCEPT -> respondToOffer(accept = true)
-            ACTION_REJECT -> respondToOffer(accept = false)
             ACTION_DIAGNOSTIC -> showDiagnosticCard()
             ACTION_HIDE -> hideOverlay()
         }
@@ -87,12 +109,6 @@ class RideOverlayService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onDestroy() {
-        hideOverlay()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        super.onDestroy()
-    }
 
     // ── Channel / notificação foreground ───────────────────────────
 
@@ -129,16 +145,25 @@ class RideOverlayService : Service() {
 
     // ── Overlay principal (oferta) ────────────────────────────────
 
+    // ── Overlay principal (oferta) ────────────────────────────────
+
+    /**
+     * Card montado uma única vez e reaproveitado. Antes cada oferta criava
+     * ~30 views novas (~380 ms entre detectar e aparecer na tela).
+     */
+    private var card: OfferCardView? = null
+    private var cardAttached = false
+
     private fun showOverlay(ride: RideOffer) {
+        val arrival = System.currentTimeMillis()
         logI("showOverlay: ${ride.platform.label} R$ ${"%.2f".format(ride.estimatedEarnings)} overlayPerm=${isOverlayPermissionGranted()}")
         if (!isOverlayPermissionGranted()) {
             logW("Permissão de overlay não concedida")
             Toast.makeText(this, "Conceda permissão de sobreposição nas Configurações", Toast.LENGTH_LONG).show()
             return
         }
-        // Dedupe: a oferta chega pelo serviço de acessibilidade, pelo ViewModel e pela UI.
-        // Sem isso o card pisca 3x e o auto-hide é reagendado em cima da hora.
-        // Supressão persistente: após resposta ou auto-hide, ignora reexibição por 60s.
+        // Dedupe: a mesma oferta chega pelo serviço de acessibilidade, pelo
+        // ViewModel e pela tela. Sem isso o card pisca e o auto-hide reinicia.
         val now = System.currentTimeMillis()
         if (ride.id == lastShownId && now - lastShownAt < DEDUPE_WINDOW_MS) {
             logI("showOverlay ignorado (transitório ${ride.id.take(8)})")
@@ -150,163 +175,64 @@ class RideOverlayService : Service() {
         }
         lastShownId = ride.id
         lastShownAt = now
-        hideOverlay()
         currentRide = ride
         isVisible = true
 
         val d = density
         fun dp(v: Int) = (v * d).toInt()
         val screenWidth = resources.displayMetrics.widthPixels
-        val cardWidth = minOf(screenWidth - dp(24), dp(384)).coerceAtLeast(dp(272))
-        val accent = ride.profitabilityLevel.color
-        val auto = ride.autoRejected
+        val cardWidth = minOf(screenWidth - dp(16), dp(400)).coerceAtLeast(dp(280))
 
-        // Card branco no estilo do app de motorista: valor grande, detalhes
-        // objetivos e dois botões grandes de resposta.
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(4), dp(10), dp(8))
-            elevation = dp(18).toFloat()
-            background = GradientDrawable().apply {
-                cornerRadius = dp(26).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#E5E7EB"))
-            }
-        }
+        val holder = card ?: OfferCardView(this).also { card = it }
+        holder.onClose = { hideOverlay() }
+        holder.bind(ride)
+        countdownLabel = holder.countdown
+        val boundAt = System.currentTimeMillis()
 
-        // Alça de arraste (só ela move o card; toques nos botões não arrastam)
-        val handle = View(this).apply {
-            background = rounded(Color.parseColor("#D1D5DB"), dp(3).toFloat())
-            layoutParams = LinearLayout.LayoutParams(dp(30), dp(4)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = dp(2)
-                bottomMargin = dp(6)
-            }
-        }
-        card.addView(handle)
-
-        // Cabeçalho compacto
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        header.addView(makePlatformBadge(ride.platform.label, ride.platform.color, dp(32)))
-        header.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
-
-        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titleCol.addView(makeText("NOVA OFERTA", 8f, Color.parseColor("#9CA3AF"), bold = true))
-        val chips = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        chips.addView(makePill(ride.platform.label, ride.platform.color, Color.WHITE))
-        chips.addView(makePillSpace())
-        chips.addView(makePill(ride.profitabilityLevel.label, withAlpha(accent, 0x22), accent))
-        titleCol.addView(chips)
-        if (auto) {
-            titleCol.addView(makeText(
-                "F: ${ride.rejectionReason ?: "recusar"}",
-                8f, Color.parseColor("#B91C1C"), bold = true
-            ).apply {
-                setSingleLine()
-            })
-        }
-        header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-        val countdown = makeText("Oc. ${AUTO_HIDE_SECONDS}s", 9f, Color.parseColor("#9CA3AF"), bold = true)
-        countdownLabel = countdown
-        header.addView(countdown)
-        header.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(6), 1) })
-        header.addView(makeCloseButton())
-        card.addView(header)
-
-        // Valor em destaque
-        card.addView(makeText(ride.formattedEarnings, 28f, Color.parseColor("#0B0B0B"), bold = true).apply {
-            setPadding(0, dp(4), 0, 0)
-        })
-
-        // Métricas que decidem a corrida (mesmo padrão do GigU):
-        // quanto por km, quanto por hora e o que sobra no bolso.
-        val br = Locale("pt", "BR")
-        card.addView(
-            makeMetricRow(
-                Triple("R$/KM", String.format(br, "R$ %.2f", ride.earningsPerKm), accent),
-                Triple("R$/HORA", String.format(br, "R$ %.0f", ride.earningsPerHour), accent),
-                Triple(
-                    "LÍQUIDO",
-                    ride.formattedNetProfit,
-                    if (ride.netProfit >= 0) Color.parseColor("#16A34A") else Color.parseColor("#DC2626")
-                )
-            )
-        )
-
-        // Linha secundária: tempo, distância, embarque e nota do passageiro.
-        val details = buildString {
-            append(ride.formattedDuration)
-            append("  ·  ")
-            append(ride.formattedDistance)
-            if (ride.pickupDistanceKm > 0.0) {
-                append("  ·  embarque ")
-                append(String.format(br, "%.1f km", ride.pickupDistanceKm))
-            }
-            if (ride.passengerRating > 0.0) {
-                append("  ·  ")
-                append(ride.formattedPassengerRating)
-            }
-        }
-        card.addView(makeText(details, 10f, Color.parseColor("#4B5563")).apply {
-            setPadding(0, dp(3), 0, 0)
-        })
-
-        // Recomendação em uma linha — o “semáforo” de decisão.
-        card.addView(makeText(
-            "${ride.profitabilityLevel.label.uppercase()} · ${ride.profitabilityLevel.description}",
-            9f, accent, bold = true
-        ).apply { setPadding(0, dp(4), 0, 0) })
-
-        // Ações reais
-        val actions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(6), 0, 0)
-        }
-        val reject = makeOverlayButton("Recusar", Color.parseColor("#F3F4F6"), Color.parseColor("#111827")) {
-            respondToOffer(accept = false)
-        }
-        reject.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            .apply { marginEnd = dp(8) }
-        val accept = makeOverlayButton("Aceitar", Color.parseColor("#0B0B0B"), Color.WHITE) {
-            respondToOffer(accept = true)
-        }
-        accept.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        actions.addView(reject)
-        actions.addView(accept)
-        card.addView(actions)
-
-        val lp = WindowManager.LayoutParams(
+        val lp = params ?: WindowManager.LayoutParams(
             cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (screenWidth - cardWidth) / 2
-            y = statusBarHeight() + dp(4)
-        }
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        lp.width = cardWidth
+        lp.x = (screenWidth - cardWidth) / 2
+        // Não no topo: a notificação da plataforma (heads-up) cai exatamente ali
+        // e cobria o valor. O meio-alto fica livre entre a notificação e o
+        // cartão de oferta do app, e o driver ainda arrasta pelo handle.
+        val screenHeight = resources.displayMetrics.heightPixels
+        lp.y = maxOf(statusBarHeight() + dp(8), (screenHeight * 0.27f).toInt())
 
-        attachDrag(handle, card)
-
+        attachDrag(holder.handle, holder.root)
         startAsForeground()
-        runCatching { windowManager?.addView(card, lp) }
-            .onFailure { e: Throwable -> logE("Falha ao adicionar overlay", e as? Exception) }
-            .onSuccess {
-                overlayView = card
-                params = lp
-                logI("Overlay exibido com sucesso")
-                updateOverlayGeometry(card)
-                scheduleAutoHide(card)
-            }
+
+        val view = holder.root
+        if (cardAttached && overlayView === view) {
+            runCatching { windowManager?.updateViewLayout(view, lp) }
+            holder.animateIn()
+        } else {
+            overlayView?.let { runCatching { windowManager?.removeView(it) } }
+            cardAttached = false
+            runCatching { windowManager?.addView(view, lp) }
+                .onFailure { e -> logE("Falha ao adicionar overlay", e as? Exception) }
+                .onSuccess {
+                    cardAttached = true
+                    holder.animateIn()
+                }
+        }
+        overlayView = view
+        params = lp
+
+        val shownAt = System.currentTimeMillis()
+        // Este log é a medida do atraso: da leitura da oferta até o card na tela.
+        logI(
+            "Overlay exibido · leitura→card ${shownAt - ride.timestamp} ms " +
+                "(fila ${arrival - ride.timestamp} ms, bind ${boundAt - arrival} ms, janela ${shownAt - boundAt} ms)"
+        )
+        updateOverlayGeometry(view)
+        scheduleAutoHide(view)
     }
 
     /** Agenda o fechamento do card e atualiza o contador do cabeçalho. */
@@ -330,61 +256,6 @@ class RideOverlayService : Service() {
         uiHandler.postDelayed(runnable, 1000L)
     }
 
-    /**
-     * Esconde o overlay antes de agir. Isso é essencial: o card pode cobrir o
-     * botão real do Uber/99 e o toque por coordenadas acabaria acertando o
-     * próprio MMRota. Depois tenta duas vezes, com um pequeno intervalo.
-     */
-    private fun respondToOffer(accept: Boolean) {
-        val ride = currentRide
-        hideOverlay()
-        if (!OfferActionBridge.isAvailable()) {
-            finishResponse(ride, accept, clicked = false)
-            return
-        }
-        attemptAction(ride, accept, attempt = 0)
-    }
-
-    /**
-     * Tenta responder até ter as coordenadas reais do botão. Cada falha pede
-     * uma leitura imediata da tela (o OCR leva ~200-400 ms), em vez de tocar
-     * num ponto estimado — que no Uber caía no botão Aceitar.
-     */
-    private fun attemptAction(ride: RideOffer?, accept: Boolean, attempt: Int) {
-        uiHandler.postDelayed({
-            if (tryAction(accept)) {
-                finishResponse(ride, accept, clicked = true)
-                return@postDelayed
-            }
-            if (attempt >= MAX_ACTION_ATTEMPTS) {
-                finishResponse(ride, accept, clicked = false)
-                return@postDelayed
-            }
-            attemptAction(ride, accept, attempt + 1)
-        }, if (attempt == 0) 120L else 220L)
-    }
-
-    private fun tryAction(accept: Boolean): Boolean = runCatching {
-        if (accept) OfferActionBridge.accept() else OfferActionBridge.reject()
-    }.getOrDefault(false)
-
-    private fun finishResponse(ride: RideOffer?, accept: Boolean, clicked: Boolean) {
-        if (ride != null) {
-            if (clicked) OfferProcessor.markAction(ride.id, accept)
-            // Fecha a notificação da oferta assim que o motorista responde no
-            // card, mesmo quando o toque no app da plataforma falhou.
-            runCatching { NotificationService(this).cancelRideNotification(ride.id) }
-        }
-        val message = when {
-            clicked && accept -> "Aceite enviado ao app"
-            clicked -> "Recusa enviada ao app"
-            else -> "Não consegui responder. Responda no app da plataforma."
-        }
-        logI("Resposta $accept: clicked=$clicked ride=${ride?.id?.take(8)}")
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-        // Não abre mais o MMRota sozinho: antes o fallback trocava de app no
-        // meio da oferta e atrapalhava a resposta no Uber/99.
-    }
 
     // ── Card diagnóstico ──────────────────────────────────────────
 
@@ -713,6 +584,8 @@ class RideOverlayService : Service() {
         autoHideRunnable = null
         countdownLabel = null
         overlayView?.let { try { windowManager?.removeView(it) } catch (_: Exception) {} }
+        // O card fica montado (só desanexado) para a próxima oferta aparecer rápido.
+        cardAttached = false
         suppressedUntil = System.currentTimeMillis() + SUPPRESS_WINDOW_MS
         overlayView = null; params = null; currentRide = null; isVisible = false
         try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
@@ -745,12 +618,8 @@ class RideOverlayService : Service() {
     }
 
     companion object {
-        /** ~1,7 s no pior caso, aguardando as coordenadas reais dos botões. */
-        private const val MAX_ACTION_ATTEMPTS = 8
         private const val ACTION_SHOW = "show_overlay"
         private const val ACTION_HIDE = "hide_overlay"
-        private const val ACTION_ACCEPT = "accept_offer"
-        private const val ACTION_REJECT = "reject_offer"
         private const val ACTION_DIAGNOSTIC = "show_diagnostic"
         private const val EXTRA_RIDE = "ride"
         /** Janela transitória contra bursts da mesma oferta (a11y + ViewModel + tela). */
@@ -761,12 +630,26 @@ class RideOverlayService : Service() {
 
         var initialX = 0; var initialY = 0; var initialTouchX = 0f; var initialTouchY = 0f
 
+        /** Instância viva do serviço: evita o custo de subir o serviço a cada oferta. */
+        @Volatile
+        private var instance: RideOverlayService? = null
+
         /** Mostra um overlay flutuante com os dados da oferta. */
         fun show(ctx: Context, ride: RideOffer) {
+            val live = instance
+            if (live != null) {
+                live.uiHandler.post { live.showOverlay(ride) }
+                return
+            }
             ctx.startForegroundService(Intent(ctx, RideOverlayService::class.java).apply {
                 action = ACTION_SHOW
                 putExtra(EXTRA_RIDE, Json.encodeToString(RideOffer.serializer(), ride))
             })
+        }
+
+        /** Avisa o card que o motorista já decidiu no app da plataforma. */
+        fun notifyDecision(accepted: Boolean) {
+            instance?.onObservedDecision(accepted)
         }
 
         /** Abre o card de diagnóstico. */

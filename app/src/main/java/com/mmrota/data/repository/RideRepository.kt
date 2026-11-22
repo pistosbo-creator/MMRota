@@ -1,5 +1,7 @@
 package com.mmrota.data.repository
 
+import com.mmrota.data.db.OutcomeStatRow
+import com.mmrota.data.db.PlatformOutcomeRow
 import com.mmrota.data.db.RideDao
 import com.mmrota.data.db.SettingsDao
 import com.mmrota.data.model.DailySummary
@@ -37,6 +39,21 @@ class RideRepository @Inject constructor(
 
     suspend fun getRideCountByDateRange(startTime: Long, endTime: Long) =
         rideDao.getRideCountByDateRange(startTime, endTime)
+
+    suspend fun getOutcomeStats(startTime: Long, endTime: Long): List<OutcomeStatRow> =
+        rideDao.getOutcomeStats(startTime, endTime)
+
+    suspend fun getPlatformOutcomeStats(startTime: Long, endTime: Long): List<PlatformOutcomeRow> =
+        rideDao.getPlatformOutcomeStats(startTime, endTime)
+
+    suspend fun getAvgDecisionLatencyMs(startTime: Long, endTime: Long): Double? =
+        rideDao.getAvgDecisionLatencyMs(startTime, endTime)
+
+    suspend fun getPendingCountByDateRange(startTime: Long, endTime: Long): Int =
+        rideDao.getPendingCountByDateRange(startTime, endTime)
+
+    suspend fun getPlatformsByDateRange(startTime: Long, endTime: Long): List<String> =
+        rideDao.getPlatformsByDateRange(startTime, endTime)
 
     suspend fun getAcceptedRideCountByDateRange(startTime: Long, endTime: Long) =
         rideDao.getAcceptedRideCountByDateRange(startTime, endTime)

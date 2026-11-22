@@ -58,6 +58,10 @@ class OfferAccessibilityService : AccessibilityService() {
         val estimated: Boolean = false
     )
     private val actionTargets = LinkedHashMap<String, ActionTarget>()
+    /** Assinatura do cartão que está na tela agora, por plataforma. */
+    private val lastSignatures = HashMap<String, Pair<String, Long>>()
+    /** Desde quando o cartão deixou de aparecer (para não reabrir por piscada). */
+    private val missingSinceByPlatform = HashMap<String, Long>()
 
     private val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.Builder().build())
     private var isOcrRunning = false
@@ -65,6 +69,8 @@ class OfferAccessibilityService : AccessibilityService() {
     private var lastOcrText = ""
     private var lastOcrTextAt = 0L
     private val ocrHandler = Handler(Looper.getMainLooper())
+    /** Executor do OCR: mantém captura/reconhecimento fora da thread principal. */
+    private val ocrExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     // ── Ciclo de vida ─────────────────────────────────────────────
 
@@ -80,7 +86,10 @@ class OfferAccessibilityService : AccessibilityService() {
             eventTypes = eventTypes or
                 AccessibilityEvent.TYPE_WINDOWS_CHANGED or
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
-                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
+                // Sem TYPE_VIEW_CLICKED não dá para observar em qual botão o
+                // motorista tocou no app da plataforma (aceite/recusa).
+                AccessibilityEvent.TYPE_VIEW_CLICKED
             flags = flags or
                 AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
                 AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
@@ -124,6 +133,12 @@ class OfferAccessibilityService : AccessibilityService() {
         // (a oferta pode ter surgido numa janela flutuante de outro pacote).
         if (platform == null && !isWindowEvent) return
 
+        // O motorista decidiu no app da plataforma: o MMRota só observa o toque
+        // e registra o que ele escolheu — não clica em nada.
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && platform != null) {
+            observeDecision(event, platform)
+        }
+
         val now = System.currentTimeMillis()
         // Com a oferta já na tela o app não precisa varrer a árvore 10x/s — o
         // Uber repinta o mapa o tempo todo e cada varredura custa caro.
@@ -145,6 +160,29 @@ class OfferAccessibilityService : AccessibilityService() {
         }
         val parsed = sourceOffer != null || scanAllWindows()
         if (!parsed && platform != null) scheduleRetryScan()
+    }
+
+    /**
+     * Lê o texto do controle que o motorista tocou no app da plataforma e, se
+     * for aceitar/recusar, avisa o [OfferProcessor]. Funciona para o botão de
+     * aceite e para o “X” quando ele tem descrição acessível.
+     */
+    private fun observeDecision(event: AccessibilityEvent, platform: Platform) {
+        val text = buildString {
+            event.text?.joinToString(" ")?.let { append(it) }
+            event.contentDescription?.let { append(' ').append(it) }
+        }
+        val compact = OfferParser.compact(text)
+        if (compact.isEmpty()) return
+        val accepted = ACCEPT_TOKENS.any { compact.contains(it) }
+        val rejected = REJECT_TOKENS.any { compact.contains(it) }
+        if (!accepted && !rejected) return
+        DiagLog.i(
+            TAG,
+            "👁 toque no app: ${if (accepted) "ACEITAR" else "RECUSAR"} " +
+                "('${text.trim().take(32)}', ${platform.label})"
+        )
+        OfferProcessor.recordOutcome(platform, accepted)
     }
 
     /**
@@ -198,9 +236,8 @@ class OfferAccessibilityService : AccessibilityService() {
             val texts = textsByPlatform.getOrPut(platform) { LinkedHashSet() }
             collectTexts(root, texts, depth = 0, budget = intArrayOf(MAX_NODES_PER_SCAN))
             windowDump.append("  textos=${texts.size}\n")
-            if (OfferParser.isLikelyOffer(texts.joinToString(" "))) {
-                captureActionTargets(root, platform)
-            }
+            // Não capturamos mais coordenadas de botões: o MMRota não toca no
+            // app da plataforma. Essa segunda varredura da árvore só custava tempo.
         }
 
         if (textsByPlatform.isEmpty()) {
@@ -218,6 +255,17 @@ class OfferAccessibilityService : AccessibilityService() {
             )
             if (!OfferParser.isLikelyOffer(joined)) {
                 DiagLog.i(TAG, "⏭ [${platform.label}] texto não parece oferta (${texts.size} textos)")
+                // O cartão saiu da tela: a próxima oferta é nova, mesmo que tenha
+                // o mesmo valor e a mesma distância da anterior. Exige-se ~1 s
+                // ausente para uma piscada da interface não reabrir o card.
+                val missingSince = missingSinceByPlatform[platform.id]
+                val nowMs = System.currentTimeMillis()
+                if (missingSince == null) {
+                    missingSinceByPlatform[platform.id] = nowMs
+                } else if (nowMs - missingSince > MISSING_GRACE_MS) {
+                    lastSignatures.remove(platform.id)
+                    missingSinceByPlatform.remove(platform.id)
+                }
                 continue
             }
             if (tryParse(texts, platform, "windows") != null) parsedAny = true
@@ -285,6 +333,10 @@ class OfferAccessibilityService : AccessibilityService() {
         // Veto antecipado: tela de viagem em andamento também tem R$ + km + min.
         if (OfferParser.isActiveTripScreen(joined)) {
             DiagLog.i(TAG, "⏭ [$origin/${platform.label}] viagem em andamento — não é oferta")
+            // Viagem começou: se havia uma oferta em aberto dessa plataforma, o
+            // motorista aceitou no app dele. É assim que o aceite é registrado
+            // quando o toque não é capturado como evento de clique.
+            OfferProcessor.recordAcceptedByTrip(platform)
             return null
         }
         val hasAction = signals.hasAction
@@ -317,11 +369,18 @@ class OfferAccessibilityService : AccessibilityService() {
 
         val sig = "${platform.id}|${"%.2f".format(offer.estimatedEarnings)}|${"%.1f".format(offer.distanceKm)}"
         val now = System.currentTimeMillis()
-        if (sig == lastSignature && now - lastEmitAt < DEDUPE_WINDOW_MS) {
+        // Enquanto o MESMO cartão está na tela, as varreduras repetidas são a
+        // mesma oferta — não importa quanto tempo ele fique aberto. O registro
+        // é apagado quando o cartão desaparece (scanAllWindows), então uma nova
+        // oferta com os mesmos números volta a ser exibida.
+        val firstSeen = lastSignatures[platform.id]
+        val isSame = firstSeen?.first == sig && now - firstSeen.second < MAX_OFFER_LIFE_MS
+        if (isSame) {
             DiagLog.i(TAG, "🔁 Oferta duplicada ignorada: $sig")
             return offer
         }
-        lastSignature = sig
+        lastSignatures[platform.id] = sig to now
+        missingSinceByPlatform.remove(platform.id)
         lastEmitAt = now
         lastOfferPlatformId = platform.id
 
@@ -376,11 +435,16 @@ class OfferAccessibilityService : AccessibilityService() {
         }
         val now = System.currentTimeMillis()
         if (isOcrRunning || now - lastOcrAt < OCR_THROTTLE_MS) return
+        // Oferta recém-lida na árvore: não vale gastar 250 ms de captura. Era
+        // isso que atrasava o card — o OCR ocupava a thread principal.
+        if (now - lastEmitAt < OCR_SKIP_AFTER_OFFER_MS) return
         lastOcrAt = now
         isOcrRunning = true
         DiagLog.i(TAG, "📸 OCR fallback iniciado (foco=$fg)")
         try {
-            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor,
+            // Fora da thread principal: a captura + cópia do bitmap custavam
+            // ~250 ms e seguravam o desenho do card.
+            takeScreenshot(Display.DEFAULT_DISPLAY, ocrExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(result: ScreenshotResult) {
                         try {
@@ -403,7 +467,7 @@ class OfferAccessibilityService : AccessibilityService() {
                             )
                             val image = InputImage.fromBitmap(cropped, 0)
                             textRecognizer.process(image)
-                                .addOnSuccessListener { visionText ->
+                                .addOnSuccessListener(ocrExecutor) { visionText ->
                                     cropped.recycle()
                                     val lines = visionText.textBlocks.flatMap { it.lines.map { l -> l.text } }
                                     val joined = lines.joinToString(" ")
@@ -444,7 +508,7 @@ class OfferAccessibilityService : AccessibilityService() {
                                     }
                                     isOcrRunning = false
                                 }
-                                .addOnFailureListener { e ->
+                                .addOnFailureListener(ocrExecutor) { e ->
                                     cropped.recycle()
                                     DiagLog.w(TAG, "OCR falhou: ${e.message}")
                                     isOcrRunning = false
@@ -797,8 +861,26 @@ class OfferAccessibilityService : AccessibilityService() {
         const val SCAN_THROTTLE_MS = 90L
         const val DEDUPE_WINDOW_MS = 15_000L
         /** Depois de emitir uma oferta, varre menos para poupar bateria. */
+        /** Depois de ler uma oferta, não gasta captura de tela por este tempo. */
+        private const val OCR_SKIP_AFTER_OFFER_MS = 6_000L
+        /** Tempo que o cartão precisa estar ausente para valer como nova oferta. */
+        private const val MISSING_GRACE_MS = 1_000L
+        /**
+         * Um cartão de oferta real não fica mais que isto na tela. Passado o
+         * prazo, valor+km iguais contam como oferta nova (o motorista pode
+         * receber a mesma rota duas vezes).
+         */
+        private const val MAX_OFFER_LIFE_MS = 20_000L
         const val OFFER_HOLD_MS = 8_000L
         const val QUIET_SCAN_THROTTLE_MS = 700L
+
+        /** Rótulos (sem acento/pontuação) que significam aceite/recusa no app. */
+        private val ACCEPT_TOKENS = listOf(
+            "aceitar", "aceite", "aceito", "accept", "confirmar", "confirm"
+        )
+        private val REJECT_TOKENS = listOf(
+            "recusar", "recuso", "recusa", "declinar", "decline", "rejeitar", "naoaceitar", "cancelar"
+        )
         /** O cartão leva ~300 ms para renderizar: 3 tentativas cobrem isso. */
         const val RETRY_SCAN_MS = 200L
         const val MAX_RETRY_SCANS = 3

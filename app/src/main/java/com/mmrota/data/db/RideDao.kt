@@ -10,6 +10,21 @@ import com.mmrota.data.model.DailySummary
 import com.mmrota.data.model.MonthlySummary
 import com.mmrota.data.model.RideOffer
 
+/** Agregado por resultado observado (aceita/recusada/perdida/pendente). */
+data class OutcomeStatRow(
+    val outcome: String?,
+    val cnt: Int,
+    val earnings: Double?
+)
+
+/** Mesmo agregado, quebrado por plataforma. */
+data class PlatformOutcomeRow(
+    val platform: String?,
+    val outcome: String?,
+    val cnt: Int,
+    val earnings: Double?
+)
+
 @Dao
 interface RideDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -38,6 +53,34 @@ interface RideDao {
 
     @Query("SELECT COUNT(*) FROM ride_offers WHERE timestamp >= :startTime AND timestamp <= :endTime")
     suspend fun getRideCountByDateRange(startTime: Long, endTime: Long): Int
+
+    @Query("SELECT outcome, COUNT(*) as cnt, SUM(estimatedEarnings) as earnings " +
+           "FROM ride_offers WHERE timestamp >= :startTime AND timestamp <= :endTime GROUP BY outcome")
+    suspend fun getOutcomeStats(startTime: Long, endTime: Long): List<OutcomeStatRow>
+
+    @Query("SELECT platform, outcome, COUNT(*) as cnt, SUM(estimatedEarnings) as earnings " +
+           "FROM ride_offers WHERE timestamp >= :startTime AND timestamp <= :endTime GROUP BY platform, outcome")
+    suspend fun getPlatformOutcomeStats(startTime: Long, endTime: Long): List<PlatformOutcomeRow>
+
+    @Query("SELECT AVG(decisionLatencyMs) FROM ride_offers WHERE timestamp >= :startTime AND timestamp <= :endTime " +
+           "AND outcome IN ('aceita','recusada') AND decisionLatencyMs > 0")
+    suspend fun getAvgDecisionLatencyMs(startTime: Long, endTime: Long): Double?
+
+    @Query("SELECT COUNT(*) FROM ride_offers WHERE timestamp >= :startTime AND timestamp <= :endTime AND outcome = 'pendente'")
+    suspend fun getPendingCountByDateRange(startTime: Long, endTime: Long): Int
+
+    @Query("SELECT DISTINCT platform FROM ride_offers WHERE timestamp >= :startTime AND timestamp <= :endTime")
+    suspend fun getPlatformsByDateRange(startTime: Long, endTime: Long): List<String>
+
+    /**
+     * Fecha ofertas que ficaram "pendentes" porque o app morreu antes do
+     * prazo de expiração terminar (senão elas nunca saem do relatório).
+     */
+    @Query(
+        "UPDATE ride_offers SET outcome = 'perdida', isRejected = 1, decidedAt = :now, " +
+            "decisionLatencyMs = (:now - timestamp) WHERE outcome = 'pendente' AND timestamp < :cutoff"
+    )
+    suspend fun expirePendingOffers(cutoff: Long, now: Long): Int
 
     @Query("SELECT COUNT(*) FROM ride_offers WHERE isAccepted = 1 AND timestamp >= :startTime AND timestamp <= :endTime")
     suspend fun getAcceptedRideCountByDateRange(startTime: Long, endTime: Long): Int

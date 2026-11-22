@@ -25,7 +25,35 @@ data class DailySummary(
     val worstRideEarnings: Double = 0.0,
     val platformsUsed: String = "", // comma separated
     val workingHours: Double = 0.0,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    /** Corridas perdidas (pendentes ao final do dia). */
+    val lostRides: Int = 0,
+    /** Valor bruto das corridas aceitas (para referência). */
+    val earnedAccepted: Double = 0.0,
+    /** Valor bruto das corridas recusadas (o que o motorista deixou passar). */
+    val earnedRejected: Double = 0.0,
+    /** Valor bruto das corridas perdidas. */
+    val earnedLost: Double = 0.0,
+    /** Média de R$/km das aceitas. */
+    val avgEarningsPerKmAccepted: Double = 0.0,
+    /** Média de R$/hora das aceitas. */
+    val avgEarningsPerHourAccepted: Double = 0.0,
+    /** Média de R$/km das recusadas. */
+    val avgEarningsPerKmRejected: Double = 0.0,
+    /** Média de R$/hora das recusadas. */
+    val avgEarningsPerHourRejected: Double = 0.0,
+    /** Tempo médio de decisão em ms (aceitas + recusadas). */
+    val avgDecisionLatencyMs: Long = 0L,
+    /** Soma das distâncias das aceitas. */
+    val totalDistanceAccepted: Double = 0.0,
+    /** Soma da duração estimada das aceitas. */
+    val totalDurationAccepted: Int = 0,
+    /** Soma das distâncias das recusadas. */
+    val totalDistanceRejected: Double = 0.0,
+    /** Soma da duração estimada das recusadas. */
+    val totalDurationRejected: Int = 0,
+    /** Percentual de ofertas sem resposta (pendentes no final do dia). */
+    val pendingRate: Double = 0.0
 ) {
     val acceptanceRate: Double
         get() = if (totalRides > 0) (acceptedRides.toDouble() / totalRides) * 100 else 0.0
