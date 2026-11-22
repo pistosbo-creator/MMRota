@@ -45,6 +45,7 @@ class OfferAccessibilityService : AccessibilityService() {
     private var lastEmitAt = 0L
     private var lastForegroundPackage = ""
     private var retryRunnable: Runnable? = null
+    private var retryCount = 0
     private var lastOfferPlatformId: String? = null
 
     /** Bounds dos botões reais da oferta, usados como fallback de toque. */
@@ -171,7 +172,24 @@ class OfferAccessibilityService : AccessibilityService() {
             windowDump.append(
                 "[window pkg=$pkg platform=${platform?.id ?: "-"} bounds=${bounds.toShortString()}]\n"
             )
-            if (platform == null) continue
+            if (platform == null) {
+                // Janela flutuante de pacote não mapeado (cartão do Uber sobre o
+                // Waze): só vale a pena ler quando a navegação está em foco —
+                // evita varrer a árvore do launcher a cada evento.
+                if (lastForegroundPackage !in navigationPackages) continue
+                val unknown = LinkedHashSet<String>()
+                collectTexts(root, unknown, depth = 0, budget = intArrayOf(MAX_NODES_PER_SCAN))
+                val joined = unknown.joinToString(" ")
+                val inferred = OfferParser.platformFromText(joined)
+                val signals = OfferParser.signals(joined)
+                if (inferred != null && signals.hasValue && signals.hasOfferButtonLike &&
+                    (signals.hasDistance || signals.hasDuration)
+                ) {
+                    textsByPlatform.getOrPut(inferred) { LinkedHashSet() }.addAll(unknown)
+                    windowDump.append("  -> inferida ${inferred.id} pelo texto\n")
+                }
+                continue
+            }
 
             val texts = textsByPlatform.getOrPut(platform) { LinkedHashSet() }
             collectTexts(root, texts, depth = 0, budget = intArrayOf(MAX_NODES_PER_SCAN))
@@ -210,20 +228,39 @@ class OfferAccessibilityService : AccessibilityService() {
      */
     private fun scheduleRetryScan() {
         if (retryRunnable != null) return
-        val runnable = Runnable {
-            retryRunnable = null
-            if (!scanAllWindows()) scheduleRetryScanOnceMore()
-        }
-        retryRunnable = runnable
-        ocrHandler.postDelayed(runnable, RETRY_SCAN_MS)
+        retryCount = 0
+        scheduleNextRetry(0L)
     }
 
-    private var retriedOnce = false
-    private fun scheduleRetryScanOnceMore() {
-        if (retriedOnce) return
-        retriedOnce = true
-        ocrHandler.postDelayed({ retriedOnce = false }, RETRY_SCAN_MS * 2)
-        ocrHandler.postDelayed({ scanAllWindows() }, RETRY_SCAN_MS)
+    /**
+     * Nova tentativa rápida (200 ms). Se a árvore ainda não tiver o cartão,
+     * dispara um screenshot na hora — o loop da captura de tela é só vigia.
+     */
+    private fun scheduleNextRetry(delay: Long) {
+        val runnable = Runnable {
+            retryRunnable = null
+            if (scanAllWindows()) return@Runnable
+            triggerOcrFallback()
+            retryCount++
+            if (retryCount < MAX_RETRY_SCANS) scheduleNextRetry(RETRY_SCAN_MS)
+        }
+        retryRunnable = runnable
+        ocrHandler.postDelayed(runnable, delay)
+    }
+
+    /**
+     * Leitura imediata pedida de fora (notificação de plataforma chegou).
+     * O cartão costuma aparecer no mesmo instante, então não esperamos evento.
+     */
+    fun requestImmediateScan() {
+        ocrHandler.post {
+            lastScanAt = 0
+            retryCount = 0
+            if (!scanAllWindows()) {
+                triggerOcrFallback()
+                scheduleRetryScan()
+            }
+        }
     }
 
     // ── Parse + dedupe ────────────────────────────────────────────
@@ -241,6 +278,11 @@ class OfferAccessibilityService : AccessibilityService() {
         // km+min+R$ (score≥3) quando não há ação no texto, mas permitimos aceitação
         // com apenas km+R$ ou min+R$ se a plataforma for conhecida (Uber/99).
         val signals = OfferParser.signals(joined)
+        // Veto antecipado: tela de viagem em andamento também tem R$ + km + min.
+        if (OfferParser.isActiveTripScreen(joined)) {
+            DiagLog.i(TAG, "⏭ [$origin/${platform.label}] viagem em andamento — não é oferta")
+            return null
+        }
         val hasAction = signals.hasAction
         val ctx = signals.hasDistance && signals.hasDuration
         val strongEnough = if (hasAction) {
@@ -329,7 +371,7 @@ class OfferAccessibilityService : AccessibilityService() {
             return
         }
         val now = System.currentTimeMillis()
-        if (isOcrRunning || now - lastOcrAt < 900L) return
+        if (isOcrRunning || now - lastOcrAt < OCR_THROTTLE_MS) return
         lastOcrAt = now
         isOcrRunning = true
         DiagLog.i(TAG, "📸 OCR fallback iniciado (foco=$fg)")
@@ -428,10 +470,23 @@ class OfferAccessibilityService : AccessibilityService() {
     /** Pacote realmente em foco, inclusive o próprio MMRota (para a captura de tela). */
     fun foregroundPackage(): String = lastForegroundPackage
 
-    /** Plataforma do último app de corrida em foco (para a captura de tela). */
-    fun foregroundPlatform(): Platform? =
-        OfferParser.platformFor(lastForegroundPackage)
-            ?: lastOfferPlatformId?.let { id -> Platform.values().firstOrNull { it.id == id } }
+    /**
+     * Plataforma de um app de corrida visível agora (para a captura de tela).
+     *
+     * Olha todas as janelas antes do "último pacote em foco": com o cartão do
+     * Uber flutuando sobre o Waze, o foco é o Waze e a leitura da tela ficava
+     * sem plataforma — e era descartada.
+     */
+    fun foregroundPlatform(): Platform? {
+        OfferParser.platformFor(lastForegroundPackage)?.let { return it }
+        val visible = runCatching {
+            windows?.firstNotNullOfOrNull { w ->
+                w.root?.packageName?.toString()?.let { OfferParser.platformFor(it) }
+            }
+        }.getOrNull()
+        if (visible != null) return visible
+        return lastOfferPlatformId?.let { id -> Platform.values().firstOrNull { it.id == id } }
+    }
 
     // ── Ações reais (Aceitar/Recusar) ─────────────────────────────
 
@@ -676,9 +731,13 @@ class OfferAccessibilityService : AccessibilityService() {
         if (s.length <= maxLen) s else "${s.take(maxLen)}…[${s.length} chars]"
 
     companion object {
-        const val SCAN_THROTTLE_MS = 200L
+        /** Eventos do Uber são frequentes; 90 ms evita perder o cartão. */
+        const val SCAN_THROTTLE_MS = 90L
         const val DEDUPE_WINDOW_MS = 15_000L
-        const val RETRY_SCAN_MS = 650L
+        /** O cartão leva ~300 ms para renderizar: 3 tentativas cobrem isso. */
+        const val RETRY_SCAN_MS = 200L
+        const val MAX_RETRY_SCANS = 3
+        const val OCR_THROTTLE_MS = 350L
         const val ACTION_TARGET_TTL_MS = 12_000L
 
         const val SYSTEM_UI_PACKAGE = "com.android.systemui"

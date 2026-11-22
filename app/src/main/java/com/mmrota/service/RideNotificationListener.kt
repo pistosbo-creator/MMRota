@@ -97,20 +97,38 @@ class RideNotificationListener : NotificationListenerService() {
             ?: OfferParser.platformFromText(raw)
             ?: return
 
-        DiagLog.i(TAG, "📬 [${platform.label}] '${truncate(raw)}'")
+        // Os botões da própria notificação ("Aceitar"/"Recusar") são a prova
+        // mais forte de que é uma oferta — mesmo quando o texto vem só com o valor.
+        val actionTitles = sbn.notification?.actions
+            ?.mapNotNull { it.title?.toString() }
+            .orEmpty()
+        val hasOfferActions = actionTitles.any { title ->
+            val t = OfferParser.compact(title)
+            t.contains("aceit") || t.contains("accept") ||
+                t.contains("recus") || t.contains("rejeit") || t.contains("decline")
+        }
+
+        DiagLog.i(
+            TAG,
+            "📬 [${platform.label}] ações=${actionTitles.joinToString("/")} '${truncate(raw)}'"
+        )
         // A notificação chega junto com o cartão na tela: força uma leitura
         // agora para o card do MMRota não esperar o próximo ciclo de captura.
         ScreenCaptureService.requestImmediateFrame()
 
-        val offer = parseFromNotification(raw, platform)
+        val offer = parseFromNotification(raw, platform, hasOfferActions)
         if (offer == null) {
-            // Só registra como aviso quando o texto parecia oferta; caso contrário
-            // o log enche com toda notificação de WhatsApp/banco.
-            if (OfferParser.isLikelyOffer(raw)) {
-                DiagLog.w(TAG, "⚠ Notificação [${platform.label}] não correspondeu a uma oferta válida")
+            // Sem números na notificação, ela vira gatilho: o cartão na tela tem
+            // os dados completos (embarque, nota, duração).
+            if (hasOfferActions || OfferParser.isLikelyOffer(raw)) {
+                DiagLog.i(TAG, "📬 [${platform.label}] oferta sem números — lendo a tela agora")
+                OfferActionBridge.requestImmediateScan()
             }
             return
         }
+        // O cartão pode estar na tela com mais dados (embarque/nota); a leitura
+        // por evento complementa em milissegundos e o dedupe evita card duplo.
+        OfferActionBridge.requestImmediateScan()
 
         DiagLog.i(
             TAG,
@@ -122,9 +140,17 @@ class RideNotificationListener : NotificationListenerService() {
 
     private fun parseFromNotification(
         text: String,
-        platform: com.mmrota.data.model.Platform
+        platform: com.mmrota.data.model.Platform,
+        hasOfferActions: Boolean
     ): com.mmrota.data.model.RideOffer? {
-        if (!OfferParser.isStrongOffer(text, requireActionButtons = false)) return null
+        // Com botões de aceitar na notificação, o valor já basta como evidência:
+        // o texto costuma vir truncado ("Nova solicitação de viagem · R$ 14,46").
+        val ok = if (hasOfferActions) {
+            OfferParser.signals(text).hasValue && !OfferParser.isActiveTripScreen(text)
+        } else {
+            OfferParser.isStrongOffer(text, requireActionButtons = false)
+        }
+        if (!ok) return null
         return try {
             OfferParser.parse(text, platform)?.takeIf { it.estimatedEarnings > 0.0 }
         } catch (e: Exception) {

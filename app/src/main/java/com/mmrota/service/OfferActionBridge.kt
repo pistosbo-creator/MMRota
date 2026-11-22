@@ -27,6 +27,11 @@ object OfferActionBridge {
 
     fun isAvailable(): Boolean = serviceRef?.get() != null
 
+    /** Pede ao serviço uma varredura imediata (usado quando chega notificação de oferta). */
+    fun requestImmediateScan() {
+        serviceRef?.get()?.requestImmediateScan()
+    }
+
     fun accept(): Boolean = serviceRef?.get()?.performOfferAction(accept = true) ?: false
 
     fun reject(): Boolean = serviceRef?.get()?.performOfferAction(accept = false) ?: false

@@ -61,7 +61,12 @@ class RideCalculationTest {
 
     @Test
     fun `recusa corrida com ganho por km abaixo do minimo`() {
-        val settings = UserSettings(minEarningsPerKm = 2.5, minEarningsPerHour = 30.0)
+        // A recusa automática vem desligada por padrão; o teste é da regra.
+        val settings = UserSettings(
+            autoRejectEnabled = true,
+            minEarningsPerKm = 2.5,
+            minEarningsPerHour = 30.0
+        )
         val calculated = service.calculateRideMetrics(ride(distance = 20.0, earnings = 20.0), settings)
         val (reject, reason) = service.shouldAutoReject(calculated, settings)
         assertTrue(reject)
@@ -86,7 +91,7 @@ class RideCalculationTest {
 
     @Test
     fun `recusa passageiro com nota baixa`() {
-        val settings = UserSettings(minPassengerRating = 4.5)
+        val settings = UserSettings(autoRejectEnabled = true, minPassengerRating = 4.5)
         val calculated = service.calculateRideMetrics(ride(rating = 3.9), settings)
         val (reject, reason) = service.shouldAutoReject(calculated, settings)
         assertTrue(reject)
