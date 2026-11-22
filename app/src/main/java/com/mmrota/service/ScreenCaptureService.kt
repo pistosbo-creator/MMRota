@@ -375,21 +375,26 @@ class ScreenCaptureService : Service() {
             accept = Rect(mid, bar.top, bar.right, bar.bottom)
         }
 
-        // O botão de recusar do Uber é só um “X”, sem texto: nesse caso ele é o
-        // espelho do Aceitar em relação ao centro da tela.
-        if (accept != null && reject == null) reject = mirrored(accept)
-        if (reject != null && accept == null) accept = mirrored(reject)
+        // O botão de recusar do Uber é só um “X”, sem texto: ele fica encostado
+        // à esquerda do botão Aceitar, com o mesmo tamanho dele.
+        // Nunca inferimos o Aceitar: um toque errado ali aceita a corrida.
+        if (accept != null && reject == null) reject = squareLeftOf(accept!!)
 
         ActionPointStore.update(accept, reject)
     }
 
-    /** Espelha o retângulo em relação ao centro horizontal da tela. */
-    private fun mirrored(rect: Rect): Rect {
-        val size = minOf(rect.width(), rect.height()).coerceAtLeast(24)
-        val half = size / 2
-        val cx = (width - rect.centerX()).coerceIn(half, width - half)
-        val top = (rect.centerY() - half).coerceIn(0, (height - size).coerceAtLeast(0))
-        return Rect(cx - half, top, cx + half, top + size)
+    /** Quadrado do tamanho do Aceitar, logo à esquerda dele. */
+    private fun squareLeftOf(accept: Rect): Rect {
+        val side = accept.height().coerceAtLeast(24)
+        val gap = (side * 0.15f).toInt()
+        val right = accept.left - gap
+        val top = accept.top
+        return Rect(
+            (right - side).coerceAtLeast(0),
+            top,
+            right.coerceAtLeast(side),
+            (top + side).coerceAtMost(height)
+        )
     }
 
     private fun toScreen(box: Rect, scale: Float, cropTop: Int): Rect {
