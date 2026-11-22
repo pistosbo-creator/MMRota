@@ -155,7 +155,17 @@ object OfferProcessor {
     // ── Observação da decisão do motorista ────────────────────────
 
     private fun markPending(ride: RideOffer) {
-        synchronized(pendingLock) { pending[ride.platform] = ride }
+        val previous = synchronized(pendingLock) {
+            val old = pending[ride.platform]
+            pending[ride.platform] = ride
+            old
+        }
+        // Uma oferta nova na mesma plataforma significa que a anterior deixou de
+        // existir: sem isso ela ficava "pendente" para sempre nos relatórios.
+        if (previous != null && previous.id != ride.id) {
+            DiagLog.i(TAG, "⏭ oferta anterior substituída: ${previous.platform.label} ${previous.formattedEarnings}")
+            resolve(previous.id, RideOutcome.EXPIRED, "substituída", releaseDedupe = false)
+        }
         scope.launch {
             kotlinx.coroutines.delay(PENDING_TIMEOUT_MS)
             expireIfPending(ride.id)
@@ -216,14 +226,21 @@ object OfferProcessor {
         resolve(rideId, RideOutcome.EXPIRED, "tempo esgotado")
     }
 
-    private fun resolve(rideId: String, outcome: String, source: String) {
+    private fun resolve(
+        rideId: String,
+        outcome: String,
+        source: String,
+        releaseDedupe: Boolean = true
+    ) {
         val context = appContext ?: return
         val ride = synchronized(pendingLock) {
             val entry = pending.entries.firstOrNull { it.value.id == rideId }
             if (entry != null) pending.remove(entry.key) else null
         } ?: return
         // Oferta decidida: libera o dedupe para a próxima oferta da plataforma.
-        OfferAccessibilityService.clearDedupe(ride.platform)
+        // Na substituição por uma oferta nova, não: a assinatura em memória já
+        // é a da oferta nova e liberá-la faria ela ser registrada de novo.
+        if (releaseDedupe) OfferAccessibilityService.clearDedupe(ride.platform)
         scope.launch {
             runCatching {
                 val dao = AppDatabase.getInstance(context).rideDao()
