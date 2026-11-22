@@ -222,6 +222,8 @@ object OfferProcessor {
             val entry = pending.entries.firstOrNull { it.value.id == rideId }
             if (entry != null) pending.remove(entry.key) else null
         } ?: return
+        // Oferta decidida: libera o dedupe para a próxima oferta da plataforma.
+        OfferAccessibilityService.clearDedupe(ride.platform)
         scope.launch {
             runCatching {
                 val dao = AppDatabase.getInstance(context).rideDao()

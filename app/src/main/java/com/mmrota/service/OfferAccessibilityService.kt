@@ -47,10 +47,15 @@ class OfferAccessibilityService : AccessibilityService() {
     private var lastOfferPlatformId: String? = null
 
 
-    /** Assinatura do cartão que está na tela agora, por plataforma. */
+    /**
+     * Assinatura do cartão que está na tela agora, por plataforma.
+     *
+     * Só é liberada quando a oferta é resolvida (aceita, recusada ou expirada).
+     * Antes ela era apagada quando o cartão "sumia" da árvore — e o card do
+     * próprio MMRota cobre a tela do app da plataforma, o que fazia a mesma
+     * oferta ser lida e registrada de novo alguns segundos depois.
+     */
     private val lastSignatures = HashMap<String, Pair<String, Long>>()
-    /** Desde quando o cartão deixou de aparecer (para não reabrir por piscada). */
-    private val missingSinceByPlatform = HashMap<String, Long>()
 
     private val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.Builder().build())
     private var isOcrRunning = false
@@ -67,6 +72,7 @@ class OfferAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         DiagLog.attach(filesDir)
         OfferActionBridge.register(this)
+        instance = this
 
         OverlayGeometry.init(applicationContext)
 
@@ -99,6 +105,7 @@ class OfferAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         OfferActionBridge.unregister(this)
+        if (instance === this) instance = null
         super.onDestroy()
     }
 
@@ -244,17 +251,10 @@ class OfferAccessibilityService : AccessibilityService() {
             )
             if (!OfferParser.isLikelyOffer(joined)) {
                 DiagLog.i(TAG, "⏭ [${platform.label}] texto não parece oferta (${texts.size} textos)")
-                // O cartão saiu da tela: a próxima oferta é nova, mesmo que tenha
-                // o mesmo valor e a mesma distância da anterior. Exige-se ~1 s
-                // ausente para uma piscada da interface não reabrir o card.
-                val missingSince = missingSinceByPlatform[platform.id]
-                val nowMs = System.currentTimeMillis()
-                if (missingSince == null) {
-                    missingSinceByPlatform[platform.id] = nowMs
-                } else if (nowMs - missingSince > MISSING_GRACE_MS) {
-                    lastSignatures.remove(platform.id)
-                    missingSinceByPlatform.remove(platform.id)
-                }
+                // A assinatura NÃO é liberada aqui: com o card do MMRota na tela,
+                // a árvore do app da plataforma fica ilegível e a mesma oferta
+                // seria registrada de novo. Quem libera é clearDedupe(), chamado
+                // quando a oferta é decidida.
                 continue
             }
             if (tryParse(texts, platform, "windows") != null) parsedAny = true
@@ -369,7 +369,6 @@ class OfferAccessibilityService : AccessibilityService() {
             return offer
         }
         lastSignatures[platform.id] = sig to now
-        missingSinceByPlatform.remove(platform.id)
         lastEmitAt = now
         lastOfferPlatformId = platform.id
 
@@ -503,7 +502,10 @@ class OfferAccessibilityService : AccessibilityService() {
                                     isOcrRunning = false
                                 }
                         } finally {
-                            runCatching { cropped?.recycle() }
+                            // Não reciclar aqui: `textRecognizer.process()` é assíncrono e
+                            // ainda lê o bitmap. Reciclar neste ponto fazia o ML Kit falhar
+                            // com "Failed to run text recognizer" no aparelho real.
+                            // O recycle acontece nos callbacks de sucesso/falha.
                             isOcrRunning = false
                         }
                     }
@@ -587,14 +589,24 @@ class OfferAccessibilityService : AccessibilityService() {
         if (s.length <= maxLen) s else "${s.take(maxLen)}…[${s.length} chars]"
 
     companion object {
+        @Volatile
+        private var instance: OfferAccessibilityService? = null
+
+        /**
+         * A oferta em tela foi decidida (ou expirou): o dedupe da plataforma
+         * pode ser liberado, então a próxima oferta é registrada mesmo que
+         * tenha o mesmo valor e a mesma distância.
+         */
+        fun clearDedupe(platform: Platform) {
+            instance?.lastSignatures?.remove(platform.id)
+        }
+
         /** Eventos do Uber são frequentes; 90 ms evita perder o cartão. */
         const val SCAN_THROTTLE_MS = 90L
         const val DEDUPE_WINDOW_MS = 15_000L
         /** Depois de emitir uma oferta, varre menos para poupar bateria. */
         /** Depois de ler uma oferta, não gasta captura de tela por este tempo. */
         private const val OCR_SKIP_AFTER_OFFER_MS = 6_000L
-        /** Tempo que o cartão precisa estar ausente para valer como nova oferta. */
-        private const val MISSING_GRACE_MS = 1_000L
         /**
          * Um cartão de oferta real não fica mais que isto na tela. Passado o
          * prazo, valor+km iguais contam como oferta nova (o motorista pode
