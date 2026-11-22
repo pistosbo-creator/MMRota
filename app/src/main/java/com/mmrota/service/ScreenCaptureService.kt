@@ -55,9 +55,13 @@ class ScreenCaptureService : Service() {
         private const val TAG = "MMRotaScreen"
         private const val CHANNEL_ID = "screen_capture"
         private const val NOTIFICATION_ID = 1004
-        /** ~2 leituras por segundo: o card precisa aparecer antes da oferta expirar. */
-        private const val FRAME_INTERVAL_MS = 450L
-        private const val MAX_OCR_WIDTH = 900
+        /**
+         * A leitura por evento (accessibility + screenshot) é o caminho principal;
+         * este loop é o vigia para quando ela não está disponível.
+         */
+        private const val FRAME_INTERVAL_MS = 600L
+        /** Sem reduzir: abaixo disso o OCR erra o preço das fontes pequenas do cartão. */
+        private const val MAX_OCR_WIDTH = 1080
 
         /** Instância viva, usada para pedir um frame imediato antes de responder. */
         @Volatile

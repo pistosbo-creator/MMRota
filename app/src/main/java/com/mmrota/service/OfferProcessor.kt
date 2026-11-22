@@ -45,6 +45,14 @@ object OfferProcessor {
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        // Abre o Room e as preferências agora, em segundo plano: a primeira
+        // oferta do dia pagava a inicialização do banco antes de mostrar o card.
+        scope.launch {
+            runCatching {
+                SettingsStore.read(context)
+                AppDatabase.getInstance(context).rideDao()
+            }
+        }
     }
 
     fun submit(offer: RideOffer, origin: String = "desconhecido") {
@@ -78,6 +86,24 @@ object OfferProcessor {
                     metrics
                 }
 
+                // Card e notificação primeiro, banco depois: são eles que o
+                // motorista precisa ver antes da oferta expirar.
+                if (settings.overlayEnabled) {
+                    if (Settings.canDrawOverlays(context)) {
+                        runCatching { RideOverlayService.show(context, finalRide) }
+                            .onFailure { DiagLog.w(TAG, "Falha no overlay: ${it.message}") }
+                    } else {
+                        DiagLog.w(TAG, "Overlay habilitado, mas sem permissão de sobreposição")
+                    }
+                }
+
+                if (settings.notificationsEnabled && settings.showRideNotification) {
+                    runCatching {
+                        (notifier ?: NotificationService(context).also { notifier = it })
+                            .showRideOfferNotification(finalRide, settings)
+                    }.onFailure { DiagLog.w(TAG, "Falha na notificação: ${it.message}") }
+                }
+
                 val dao = AppDatabase.getInstance(context).rideDao()
                 dao.insertRide(finalRide)
 
@@ -89,24 +115,8 @@ object OfferProcessor {
                         if (finalRide.autoRejected) " (auto-recusada: ${finalRide.rejectionReason})" else ""
                 )
 
-                if (settings.notificationsEnabled && settings.showRideNotification) {
-                    runCatching {
-                        (notifier ?: NotificationService(context).also { notifier = it })
-                            .showRideOfferNotification(finalRide, settings)
-                    }.onFailure { DiagLog.w(TAG, "Falha na notificação: ${it.message}") }
-                }
-
-                if (settings.overlayEnabled) {
-                    if (Settings.canDrawOverlays(context)) {
-                        runCatching { RideOverlayService.show(context, finalRide) }
-                            .onFailure { DiagLog.w(TAG, "Falha no overlay: ${it.message}") }
-                    } else {
-                        DiagLog.w(TAG, "Overlay habilitado, mas sem permissão de sobreposição")
-                    }
-                }
-
-                // Resumo do dia por último: consultar todas as corridas do dia
-                // antes de mostrar o card era o que atrasava a oferta na tela.
+                // Resumo do dia por último: são consultas em todas as corridas do
+                // dia e não podem segurar a exibição da oferta.
                 updateTodaySummary(context)
                 OfferBus.publish(finalRide)
             } catch (e: Exception) {
@@ -126,7 +136,14 @@ object OfferProcessor {
         scope.launch {
             runCatching {
                 val dao = AppDatabase.getInstance(context).rideDao()
-                val ride = dao.getRideById(rideId) ?: return@runCatching
+                // O card aparece antes de gravar: se o motorista responder muito
+                // rápido, espera a gravação terminar em vez de perder a ação.
+                var ride = dao.getRideById(rideId)
+                if (ride == null) {
+                    kotlinx.coroutines.delay(350)
+                    ride = dao.getRideById(rideId)
+                }
+                ride ?: return@runCatching
                 val updated = ride.copy(
                     isAccepted = accepted,
                     isRejected = !accepted,
@@ -158,13 +175,17 @@ object OfferProcessor {
         }.onFailure { DiagLog.w(TAG, "Falha ao atualizar resumo: ${it.message}") }
     }
 
+    /**
+     * Assinatura da oferta: plataforma + valor + distância da viagem.
+     * A distância de embarque fica de fora porque a notificação raramente a traz
+     * e a mesma oferta chegava por dois canais com assinaturas diferentes.
+     */
     private fun signatureOf(offer: RideOffer): String = String.format(
         Locale.US,
-        "%s|%.2f|%.1f|%.1f",
+        "%s|%.2f|%.1f",
         offer.platform.id,
         offer.estimatedEarnings,
-        offer.distanceKm,
-        offer.pickupDistanceKm
+        offer.distanceKm
     )
 
     private fun isDuplicate(signature: String): Boolean {

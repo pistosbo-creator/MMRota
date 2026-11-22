@@ -292,6 +292,41 @@ class OfferParserTest {
         assertEquals(Platform.LYFT, OfferParser.platformFor("com.lyft.android.driver"))
     }
 
+    // ── Viagem em andamento x nova oferta ─────────────────────
+
+    @Test
+    fun `rejeita tela de viagem em andamento`() {
+        val tripScreen = "R$ 14,46 5,3 km 12 min Finalizar viagem Navegar"
+        assertTrue(OfferParser.isActiveTripScreen(tripScreen))
+        assertFalse(OfferParser.isStrongOffer(tripScreen))
+        assertNull(OfferParser.parse(tripScreen, Platform.UBER))
+    }
+
+    @Test
+    fun `aceita cartao com botao mesmo citando viagem`() {
+        val card = "Nova viagem R$ 14,46 12 min (5,3 km) Aceitar"
+        assertFalse(OfferParser.isActiveTripScreen(card))
+        assertTrue(OfferParser.hasOfferButton(card))
+        val ride = OfferParser.parse(card, Platform.UBER)
+        assertNotNull(ride)
+        assertEquals(14.46, ride!!.estimatedEarnings, 0.001)
+    }
+
+    @Test
+    fun `reconhece botao pelo texto do OCR sem acento e truncado`() {
+        assertTrue(OfferParser.hasOfferButton("X Aceitar X"))
+        assertTrue(OfferParser.hasOfferButton("Aceite"))
+        assertFalse(OfferParser.hasOfferButton("R$ 14,46 12 min 5,3 km"))
+    }
+
+    @Test
+    fun `notificacao curta com acao de aceitar tem valor`() {
+        // Texto que o Uber realmente manda as vezes: só o valor.
+        val notif = "Nova solicitação de viagem · R$ 14,46"
+        assertTrue(OfferParser.signals(notif).hasValue)
+        assertFalse(OfferParser.isActiveTripScreen(notif))
+    }
+
     @Test
     fun `parse cartao com surto`() {
         val ride = OfferParser.parse(

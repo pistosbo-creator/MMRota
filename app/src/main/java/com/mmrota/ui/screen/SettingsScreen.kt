@@ -408,7 +408,7 @@ fun SettingsScreen(
             }
 
             Text(
-                "MMRota 1.2.1 • Sem login • Seus dados ficam só neste aparelho\nDesenvolvido por Rafael Breviglieri",
+                "MMRota 1.3.0 • Sem login • Seus dados ficam só neste aparelho\nDesenvolvido por Rafael Breviglieri",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),

@@ -97,6 +97,27 @@ object OfferParser {
     private val ACCEPT_KEYWORDS = setOf("aceitar", "aceito", "aceite", "confirmar", "confirm", "sim", "yes", "ok")
     private val REJECT_KEYWORDS = setOf("recusar", "recuso", "rejeitar", "rejeito", "não", "nao", "no", "cancelar", "cancel", "decline")
 
+    /**
+     * Textos que só aparecem DEPOIS do aceite, na condução da viagem.
+     * A tela de viagem em andamento também mostra R$ + km + min, então sem esse
+     * veto ela era lida como uma nova oferta a cada 12s (falso positivo).
+     */
+    private val ACTIVE_TRIP_KEYWORDS = setOf(
+        "finalizarviagem", "finalizaraviagem", "concluirviagem", "encerrarviagem",
+        "iniciarviagem", "iniciaraviagem", "cheguei", "aguardandopassageiro",
+        "aguardandoopassageiro", "emviagem", "viagememandamento", "emandamento",
+        "acaminhododestino", "navegar", "deslizepara", "corridaemandamento"
+    )
+
+    /**
+     * Rótulos que indicam que um cartão de oferta está na tela. O cartão do
+     * Uber/99 sempre tem um botão de aceitar; a tela de viagem em andamento não.
+     */
+    private val OFFER_BUTTON_KEYWORDS = setOf(
+        "aceitar", "aceite", "aceito", "accept", "novaoferta", "novasolicitacao",
+        "novasolicitacaodeviagem", "novaviagem", "novacorrida", "novopedido"
+    )
+
     /** Palavras-chave de corrida/viagem/solicitação. */
     private val RIDE_KEYWORDS = setOf(
         "corrida", "viagem", "solicita", "oferta", "nova solic",
@@ -162,6 +183,33 @@ object OfferParser {
         return false
     }
 
+    /** Texto normalizado sem acento/pontuação, para casar marcadores do OCR. */
+    fun compact(text: String): String {
+        val noAccents = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}+"), "")
+        return noAccents.lowercase().replace(Regex("[^a-z0-9]"), "")
+    }
+
+    /**
+     * Verdadeiro quando o texto é de uma viagem já aceita ("finalizar viagem",
+     * "cheguei ao destino"...). Se houver um cartão de oferta junto (botão
+     * aceitar / "nova viagem"), o cartão manda — o motorista pode receber uma
+     * viagem encadeada enquanto termina a atual.
+     */
+    fun isActiveTripScreen(text: String): Boolean {
+        val c = compact(text)
+        if (c.isEmpty()) return false
+        val activeTrip = ACTIVE_TRIP_KEYWORDS.any { c.contains(it) }
+        if (!activeTrip) return false
+        return OFFER_BUTTON_KEYWORDS.none { c.contains(it) }
+    }
+
+    /** O cartão de oferta (botão aceitar, "nova solicitação") está no texto? */
+    fun hasOfferButton(text: String): Boolean {
+        val c = compact(text)
+        return c.isNotEmpty() && OFFER_BUTTON_KEYWORDS.any { c.contains(it) }
+    }
+
     /** Duração + distância de um trecho do cartão de oferta. */
     data class TripBlock(val minutes: Int, val km: Double)
 
@@ -202,7 +250,9 @@ object OfferParser {
         val hasRideKeyword: Boolean,
         val hasBrand: Boolean,
         val isPromo: Boolean,
-        val isBonus: Boolean
+        val isBonus: Boolean,
+        /** Botão de aceitar / "nova solicitação" presente no texto. */
+        val hasOfferButtonLike: Boolean
     ) {
         val score: Int
             get() = listOf(
@@ -212,7 +262,7 @@ object OfferParser {
 
     fun signals(text: String): OfferSignals {
         if (text.isBlank()) {
-            return OfferSignals(false, false, false, false, false, false, false, false, false)
+            return OfferSignals(false, false, false, false, false, false, false, false, false, false)
         }
         val lower = text.lowercase()
         val hasValue = CURRENCY_PATTERNS.any { it.matcher(text).find() } ||
@@ -228,7 +278,8 @@ object OfferParser {
             hasRideKeyword = RIDE_KEYWORDS.any { lower.contains(it) },
             hasBrand = platformFromText(text) != null,
             isPromo = PROMO_KEYWORDS.any { lower.contains(it) } && !hasAction,
-            isBonus = isBonusPrefix(text)
+            isBonus = isBonusPrefix(text),
+            hasOfferButtonLike = hasOfferButton(text)
         )
     }
 
@@ -240,6 +291,8 @@ object OfferParser {
     fun isStrongOffer(text: String, requireActionButtons: Boolean = false): Boolean {
         val s = signals(text)
         if (!s.hasValue || s.isPromo || s.isBonus) return false
+        // Tela de viagem em andamento não é oferta.
+        if (isActiveTripScreen(text)) return false
         if (requireActionButtons) {
             val context = s.hasAction ||
                 (s.hasRideKeyword && s.hasDistance && s.hasDuration) ||
@@ -410,6 +463,11 @@ object OfferParser {
         if (distanceKm <= 0.0 && durationMinutes <= 0 && rating == null && !hasRideKeyword && !hasAction) {
             return logNull("Texto sem sinal de corrida (km/min/nota/palavra-chave/ação)")
         }
+        // A tela da viagem já aceita tem os mesmos R$/km/min: sem esse veto, o
+        // app reapresentava a viagem em andamento como se fosse oferta nova.
+        if (isActiveTripScreen(text)) {
+            return logNull("Tela de viagem em andamento — não é oferta")
+        }
         // Oferta com distância zero ou inferior ao mínimo não é uma corrida real;
         // normalmente aparece em notificações promocionais quando o app está offline.
         if (distanceKm < MIN_KM) {
@@ -578,5 +636,5 @@ object OfferParser {
     const val MAX_EARNINGS = 10_000.0
     const val MAX_KM = 500.0
     /** Distância mínima para considerar como oferta de corrida real (km). */
-    const val MIN_KM = 0.5
+    const val MIN_KM = 0.2
 }
