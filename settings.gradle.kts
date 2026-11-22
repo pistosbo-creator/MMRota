@@ -14,3 +14,6 @@ dependencyResolutionManagement {
 }
 rootProject.name = "MMRota"
 include(":app")
+
+// App de teste (imita o cartao de oferta do Uber) usado no emulador.
+include(":fakeapp")

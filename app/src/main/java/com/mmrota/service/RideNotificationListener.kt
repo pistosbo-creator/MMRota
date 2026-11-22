@@ -46,6 +46,9 @@ class RideNotificationListener : NotificationListenerService() {
 
     private fun processNotification(sbn: StatusBarNotification) {
         val packageName = sbn.packageName ?: return
+        // Nossa própria notificação carrega "Uber · R$ ..." no texto (é o card
+        // espelhado) e era lida de volta como se fosse uma oferta nova.
+        if (packageName == this.packageName) return
         val notifId = sbn.id
         val tag = sbn.tag ?: ""
         val key = "${packageName}|$tag|$notifId"

@@ -125,10 +125,14 @@ class OfferAccessibilityService : AccessibilityService() {
         if (platform == null && !isWindowEvent) return
 
         val now = System.currentTimeMillis()
-        if (now - lastScanAt < SCAN_THROTTLE_MS) {
-            // DiagLog.i(TAG, "⏳ throttle skip: ${now-lastScanAt}ms")
-            return
+        // Com a oferta já na tela o app não precisa varrer a árvore 10x/s — o
+        // Uber repinta o mapa o tempo todo e cada varredura custa caro.
+        val throttle = if (now - lastEmitAt < OFFER_HOLD_MS) {
+            QUIET_SCAN_THROTTLE_MS
+        } else {
+            SCAN_THROTTLE_MS
         }
+        if (now - lastScanAt < throttle) return
         lastScanAt = now
 
         if (platform != null) {
@@ -623,13 +627,28 @@ class OfferAccessibilityService : AccessibilityService() {
 
         // Se a busca por nós acessíveis encontrou os botões, grava como antes.
         if (acceptNode != null || rejectNode != null) {
+            val acceptRect = boundsOf(acceptNode)
+            var rejectRect = boundsOf(rejectNode)
+            // O botão de recusar do Uber é um X sem texto: não aparece na busca.
+            // Procura um nó clicável na mesma linha, à esquerda do Aceitar.
+            if (rejectRect == null && acceptRect != null) {
+                rejectRect = findClickableLeftOf(root, acceptRect)
+            }
+            // Último recurso: quadrado do tamanho do Aceitar logo à esquerda dele.
+            if (rejectRect == null && acceptRect != null) {
+                rejectRect = squareLeftOf(acceptRect)
+            }
             actionTargets[platform.id] = ActionTarget(
                 platformId = platform.id,
-                accept = boundsOf(acceptNode),
-                reject = boundsOf(rejectNode),
+                accept = acceptRect,
+                reject = rejectRect,
                 capturedAt = System.currentTimeMillis()
             )
-            DiagLog.i(TAG, "🎯 captureActionTargets: nós acessíveis detectados")
+            DiagLog.i(
+                TAG,
+                "🎯 captureActionTargets: aceitar=${acceptRect?.toShortString() ?: "-"} " +
+                    "recusar=${rejectRect?.toShortString() ?: "-"}"
+            )
             return
         }
 
@@ -640,6 +659,49 @@ class OfferAccessibilityService : AccessibilityService() {
             TAG,
             "🎯 captureActionTargets: botões fora da árvore — aguardando OCR da captura"
         )
+    }
+
+    /**
+     * Procura o botão de recusar pela posição: um nó clicável cujo centro fica
+     * na mesma faixa vertical do Aceitar e à esquerda dele.
+     */
+    private fun findClickableLeftOf(root: AccessibilityNodeInfo, accept: Rect): Rect? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        var best: Rect? = null
+        var bestDistance = Int.MAX_VALUE
+        while (queue.isNotEmpty() && visited < MAX_NODES_PER_SCAN) {
+            val node = queue.removeFirst()
+            visited++
+            val rect = Rect()
+            var usable = false
+            if (node.isVisibleToUser && node.isClickable) {
+                runCatching { node.getBoundsInScreen(rect) }
+                usable = rect.width() in 40..(accept.width()) &&
+                    rect.height() in (accept.height() / 2)..(accept.height() * 2)
+            }
+            if (usable) {
+                val sameRow = kotlin.math.abs(rect.centerY() - accept.centerY()) <= accept.height()
+                if (sameRow && rect.right <= accept.left) {
+                    val distance = accept.left - rect.right
+                    if (distance < bestDistance) {
+                        bestDistance = distance
+                        best = Rect(rect)
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
+        }
+        return best
+    }
+
+    /** Quadrado do tamanho do Aceitar, encostado à esquerda dele (o X do Uber). */
+    private fun squareLeftOf(accept: Rect): Rect {
+        val side = accept.height()
+        val gap = (side * 0.15f).toInt()
+        val right = accept.left - gap
+        return Rect(right - side, accept.top, right, accept.bottom)
     }
 
     private fun findActionNode(root: AccessibilityNodeInfo, keywords: List<String>): AccessibilityNodeInfo? {
@@ -734,6 +796,9 @@ class OfferAccessibilityService : AccessibilityService() {
         /** Eventos do Uber são frequentes; 90 ms evita perder o cartão. */
         const val SCAN_THROTTLE_MS = 90L
         const val DEDUPE_WINDOW_MS = 15_000L
+        /** Depois de emitir uma oferta, varre menos para poupar bateria. */
+        const val OFFER_HOLD_MS = 8_000L
+        const val QUIET_SCAN_THROTTLE_MS = 700L
         /** O cartão leva ~300 ms para renderizar: 3 tentativas cobrem isso. */
         const val RETRY_SCAN_MS = 200L
         const val MAX_RETRY_SCANS = 3
