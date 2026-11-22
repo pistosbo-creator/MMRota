@@ -112,11 +112,20 @@ class MainViewModel @Inject constructor(
             OfferBus.offers.collect { offer ->
                 val alreadyListed = _rides.value.any { it.id == offer.id }
                 if (!alreadyListed) {
-                    _rides.value = listOf(offer) + _rides.value
                     _currentRide.value = offer
-                    _todaySummary.value = SummaryBuilder.build(_rides.value)
+                    // O resumo do dia vem do banco, não da lista em memória: quando a
+                    // primeira oferta chega antes do carregamento inicial terminar, a
+                    // lista ainda está vazia e o card de ganhos ficava zerado.
+                    val now = System.currentTimeMillis()
+                    val todayRides = repository.getRidesByDateRange(startOfDay(now), now)
+                    _rides.value = todayRides
+                    _todaySummary.value = SummaryBuilder.build(todayRides)
                     persistSummary()
-                    DiagLog.i("MMRotaVM", "📥 UI atualizada: ${offer.platform.label} ${offer.formattedEarnings}")
+                    DiagLog.i(
+                        "MMRotaVM",
+                        "📥 UI atualizada: ${offer.platform.label} ${offer.formattedEarnings} " +
+                            "(resumo do dia: ${todayRides.size} ofertas, ${_todaySummary.value?.acceptedRides} aceitas)"
+                    )
                 }
             }
         }
@@ -264,44 +273,8 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    fun onRideAccepted(rideId: String) {
-        val clicked = runCatching { OfferActionBridge.accept() }.getOrDefault(false)
-        viewModelScope.launch {
-            val ride = _rides.value.find { it.id == rideId } ?: return@launch
-            val updated = ride.copy(
-                isAccepted = true,
-                isRejected = false,
-                autoRejected = false,
-                rejectionReason = null
-            )
-            repository.updateRide(updated)
-            _rides.value = _rides.value.map { if (it.id == rideId) updated else it }
-            _currentRide.value = updated
-            persistSummary()
-            _message.value = if (clicked) {
-                "Aceite enviado ao app da plataforma"
-            } else {
-                "Corrida marcada como aceita (responda no app da plataforma)"
-            }
-        }
-    }
-
-    fun onRideRejected(rideId: String, reason: String = "Recusa manual") {
-        val clicked = runCatching { OfferActionBridge.reject() }.getOrDefault(false)
-        viewModelScope.launch {
-            val ride = _rides.value.find { it.id == rideId } ?: return@launch
-            val updated = ride.copy(isRejected = true, isAccepted = false, rejectionReason = reason)
-            repository.updateRide(updated)
-            _rides.value = _rides.value.map { if (it.id == rideId) updated else it }
-            _currentRide.value = updated
-            persistSummary()
-            _message.value = if (clicked) {
-                "Recusa enviada ao app da plataforma"
-            } else {
-                "Corrida marcada como recusada"
-            }
-        }
-    }
+    // Aceitar/recusar saiu do app: o motorista decide na plataforma e o MMRota
+    // só registra o que foi observado (OfferProcessor.recordOutcome).
 
     fun dismissCurrentRide() {
         _currentRide.value = null

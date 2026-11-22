@@ -18,8 +18,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Timeline
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -144,26 +142,6 @@ fun RideDetailScreen(
             if (ride.rejectionReason != null) {
                 SectionCard("Recusa", subtitle = "Motivo registrado", icon = Icons.Default.Timeline) {
                     Text(ride.rejectionReason, fontSize = 13.sp)
-                }
-            }
-
-            if (!ride.isAccepted && !ride.isRejected) {
-                Row(
-                    Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = { viewModel.onRideRejected(ride.id); onNavigateBack() },
-                        modifier = Modifier.weight(1f).height(50.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Brand.Coral)
-                    ) { Text("Recusar", fontWeight = FontWeight.Bold) }
-                    Button(
-                        onClick = { viewModel.onRideAccepted(ride.id); onNavigateBack() },
-                        modifier = Modifier.weight(1f).height(50.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = color)
-                    ) { Text("Aceitar", fontWeight = FontWeight.Bold) }
                 }
             }
 

@@ -120,4 +120,18 @@ if grep -qE "Overlay exibido" "${LOG}"; then
 fi
 echo "OK  sem falso positivo da viagem"
 
+# ── 6) A viagem anterior não pode "aceitar" a próxima oferta ─────
+# A tela de viagem é vista a cada varredura; se ela deixasse uma aceite
+# guardado, a oferta seguinte nasceria decidida sem o motorista tocar.
+start_case
+${ADB} shell am start -n "${PKG_FAKE}/.FakeDriverActivity" --es screen offer \
+  --es valor "27,40" --es km "8,8" >/dev/null
+sleep 7
+stop_case
+grep -q "🎯 OFERTA" "${LOG}" || fail "oferta após viagem não detectada (log: ${LOG})"
+OUTCOME=$(${ADB} shell "run-as ${PKG_APP} sqlite3 databases/mmrota_db \
+  \"select outcome from ride_offers where estimatedEarnings = 27.4 order by timestamp desc limit 1;\"" | tr -d '\r')
+[ "${OUTCOME}" = "pendente" ] || fail "oferta nasceu decidida (${OUTCOME}) sem o motorista responder"
+echo "OK  oferta após viagem continua pendente"
+
 echo "PASS (log completo: ${LOG})"

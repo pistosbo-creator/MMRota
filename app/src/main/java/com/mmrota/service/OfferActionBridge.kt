@@ -32,10 +32,6 @@ object OfferActionBridge {
         serviceRef?.get()?.requestImmediateScan()
     }
 
-    fun accept(): Boolean = serviceRef?.get()?.performOfferAction(accept = true) ?: false
-
-    fun reject(): Boolean = serviceRef?.get()?.performOfferAction(accept = false) ?: false
-
     /** Pacote da janela ativa agora. */
     fun activePackage(): String = serviceRef?.get()?.activePackage().orEmpty()
 
