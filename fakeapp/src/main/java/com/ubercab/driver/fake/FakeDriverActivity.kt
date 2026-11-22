@@ -32,13 +32,21 @@ import androidx.core.app.NotificationCompat
  *   4,9 ★
  *   [X]  [Aceitar]
  *
- * O botão de recusar é só um "X" sem texto e sem contentDescription, igual ao
- * app real — é o caso que obriga o MMRota a usar OCR/captura.
+ * O botão de recusar é só um "X" sem texto, com contentDescription "Recusar",
+ * igual ao app real — é o caso que o MMRota precisa observar pelo toque.
+ *
+ * Extras: --es valor "18,90" e --es km "7,1" mudam a oferta (útil para testar
+ * que duas ofertas diferentes com números diferentes não caem no dedupe).
  */
 class FakeDriverActivity : Activity() {
 
     private val TAG = "FakeUber"
     private var sheet: View? = null
+
+    // Valores configuráveis por intent (--es valor "18,90"), para o roteiro
+    // e2e gerar ofertas diferentes sem cair no dedupe de "mesmo valor e km".
+    private var earnings = "R$ 14,46"
+    private var tripKm = "5,3 km"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,6 +61,8 @@ class FakeDriverActivity : Activity() {
     }
 
     private fun handleIntent(intent: Intent) {
+        intent.getStringExtra("valor")?.let { earnings = "R$ $it" }
+        intent.getStringExtra("km")?.let { tripKm = "$it km" }
         when (intent.getStringExtra("screen")) {
             "trip" -> showTripScreen()
             "offer" -> showOfferScreen()
@@ -110,18 +120,30 @@ class FakeDriverActivity : Activity() {
         }
 
         layout.addView(label("Nova solicitação de viagem", 14f, "#9A9AA0"))
-        layout.addView(label("R$ 14,46", 34f, "#FFFFFF", bold = true).apply {
+        layout.addView(label(earnings, 34f, "#FFFFFF", bold = true).apply {
             setPadding(0, 10, 0, 18)
         })
 
         val metrics = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         metrics.addView(metricColumn("2 min", "0,8 km", "até o passageiro"))
-        metrics.addView(metricColumn("12 min", "5,3 km", "viagem"))
+        metrics.addView(metricColumn("12 min", tripKm, "viagem"))
         layout.addView(metrics)
 
         layout.addView(
             label("4,9 ★  ·  Passageiro", 14f, "#C9C9CF").apply {
-                setPadding(0, 18, 0, 22)
+                setPadding(0, 18, 0, 8)
+            }
+        )
+        // Endereços como o Uber mostra no cartão expandido — é o que o MMRota
+        // passa a exibir para o motorista decidir.
+        layout.addView(
+            label("Embarque: Av. Paulista, 1000", 13f, "#C9C9CF").apply {
+                setPadding(0, 2, 0, 2)
+            }
+        )
+        layout.addView(
+            label("Destino: Rua das Palmeiras, 120", 13f, "#C9C9CF").apply {
+                setPadding(0, 2, 0, 14)
             }
         )
 
@@ -129,9 +151,10 @@ class FakeDriverActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        // Recusar: apenas "X", sem texto acessível — como no Uber.
+        // Recusar: “X” sem texto, com descrição acessível — como no Uber.
         val reject = TextView(this).apply {
             text = "✕"
+            contentDescription = "Recusar"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             gravity = Gravity.CENTER
@@ -169,7 +192,7 @@ class FakeDriverActivity : Activity() {
             background = rounded(Color.parseColor("#101012"), 28f)
         }
         layout.addView(label("Em viagem", 14f, "#9A9AA0"))
-        layout.addView(label("R$ 14,46", 34f, "#FFFFFF", bold = true).apply {
+        layout.addView(label(earnings, 34f, "#FFFFFF", bold = true).apply {
             setPadding(0, 10, 0, 18)
         })
         layout.addView(label("12 min (5,3 km)", 16f, "#C9C9CF"))

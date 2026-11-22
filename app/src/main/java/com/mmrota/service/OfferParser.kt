@@ -329,6 +329,79 @@ object OfferParser {
     /** Extrai a nota do passageiro do texto. */
     fun extractRating(text: String): Double? = extractBestRating(text)
 
+    /**
+     * Logradouros como aparecem nos cartões: "Rua das Palmeiras, 120",
+     * "Av. Paulista", "Aeroporto de Congonhas". O texto da tela chega numa
+     * linha só (nós unidos por espaço), então a âncora é a palavra inicial.
+     */
+    private val STREET_PATTERN = Pattern.compile(
+        """((?:rua|r\.|avenida|av\.?|alameda|travessa|pra[çc]a|rodovia|rod\.?|estrada|viela|largo)\s+[^·•|]{3,60})""",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val DESTINATION_LABELS = listOf("destino", "desembarque", "até o destino", "dropoff", "para ")
+    private val PICKUP_LABELS = listOf("embarque", "origem", "pickup", "buscar", "chegar em")
+
+    /**
+     * Extrai (embarque, destino) do texto do cartão. Vazio quando o app da
+     * plataforma não mostra o endereço — o card do MMRota então omite a linha.
+     */
+    fun extractAddresses(text: String): Pair<String, String> {
+        if (text.isBlank()) return "" to ""
+        var pickup = ""
+        var dropoff = ""
+        val matcher = STREET_PATTERN.matcher(text)
+        // Avança a janela a partir do INÍCIO de cada endereço: o padrão pode
+        // capturar 60 caracteres e engolir o endereço seguinte (era o que
+        // fazia o destino desaparecer quando embarque e destino vinham juntos).
+        var from = 0
+        while (from < text.length && matcher.region(from, text.length).let { matcher.find() }) {
+            from = matcher.start(1) + 1
+            val raw = matcher.group(1) ?: continue
+            val address = cleanAddress(raw)
+            if (address.length < 5) continue
+            // Vale o rótulo MAIS PRÓXIMO antes do logradouro: no cartão os dois
+            // aparecem juntos ("Embarque: Av. X  Destino: Rua Y") e olhar só a
+            // presença da palavra classificava os dois como embarque.
+            val before = text.substring((matcher.start() - 40).coerceAtLeast(0), matcher.start())
+                .lowercase()
+            val pickupAt = PICKUP_LABELS.maxOfOrNull { before.lastIndexOf(it) } ?: -1
+            val dropoffAt = DESTINATION_LABELS.maxOfOrNull { before.lastIndexOf(it) } ?: -1
+            when {
+                pickupAt > dropoffAt && pickup.isEmpty() -> pickup = address
+                dropoffAt > pickupAt && dropoff.isEmpty() -> dropoff = address
+                // Sem rótulo, um endereço solto no cartão é o destino (é o que
+                // o motorista mais precisa ver para decidir).
+                dropoff.isEmpty() -> dropoff = address
+                pickup.isEmpty() -> pickup = address
+            }
+            if (pickup.isNotEmpty() && dropoff.isNotEmpty()) break
+        }
+        return pickup to dropoff
+    }
+
+    /**
+     * Rótulos que encerram um endereço. Sem isso o trecho seguinte do cartão
+     * entrava no mesmo campo ("Av. Paulista, 1000 Destino: Rua ... Aceitar").
+     */
+    private val ADDRESS_STOP = Regex(
+        """\s(?:destino|embarque|origem|pickup|dropoff|aceitar|aceite|recusar|recuse|passageiro)\b.*""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Corta o endereço no primeiro ruído (métrica, rótulo seguinte, pontuação solta). */
+    /** Ruído que encerra o endereço: métricas, parênteses e o “✕” do cartão. */
+    private val ADDRESS_NOISE = Regex(
+        """\s(?:✕|×|✗|\d+\s*(?:km|min|m\b|h\b)|\(|\d+,\d+|R\$)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun cleanAddress(raw: String): String {
+        var value = ADDRESS_STOP.replace(raw, "")
+        ADDRESS_NOISE.find(value)?.let { value = value.substring(0, it.range.first) }
+        return value.trim().trimEnd('.', ',', '·', '-', '—', ' ', '✕', '×', '✗').take(60)
+    }
+
     /** Extrai o multiplicador de surto (1.0 quando não houver). */
     fun extractSurge(text: String): Double {
         for (pattern in SURGE_PATTERNS) {
@@ -474,13 +547,17 @@ object OfferParser {
             return logNull("Distância desprezível (${"%.1f".format(distanceKm)}km, ${durationMinutes}min) — rejeitada pelo parser")
         }
 
+        val (pickupAddress, dropoffAddress) = extractAddresses(text)
+
         val offer = RideOffer(
             id = UUID.randomUUID().toString(),
             platform = platform,
             distanceKm = distanceKm,
             estimatedDurationMinutes = durationMinutes,
-            pickupLocation = "",
-            dropoffLocation = "",
+            pickupLocation = pickupAddress,
+            dropoffLocation = dropoffAddress,
+            pickupAddress = pickupAddress,
+            dropoffAddress = dropoffAddress,
             estimatedEarnings = earnings,
             passengerRating = rating ?: 0.0,
             passengerName = "",

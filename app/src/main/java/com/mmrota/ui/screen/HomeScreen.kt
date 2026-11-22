@@ -209,16 +209,10 @@ fun HomeScreen(
 
             item {
                 currentRide?.let { ride ->
+                    // O card daqui é informativo: quem aceita/recusa é o app
+                    // da plataforma, e o MMRota só observa a decisão.
                     OfferHeroCard(
                         ride = ride,
-                        onAccept = {
-                            viewModel.onRideAccepted(ride.id)
-                            viewModel.dismissCurrentRide()
-                        },
-                        onReject = {
-                            viewModel.onRideRejected(ride.id)
-                            viewModel.dismissCurrentRide()
-                        },
                         onDetails = { onNavigateToRideDetail(ride) },
                         onDismiss = { viewModel.dismissCurrentRide() }
                     )
@@ -441,8 +435,7 @@ private fun PermissionLine(
 @Composable
 private fun OfferHeroCard(
     ride: RideOffer,
-    onAccept: () -> Unit,
-    onReject: () -> Unit,
+
     onDetails: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -525,26 +518,36 @@ private fun OfferHeroCard(
                 WhiteChip("Surto", "%.2fx".format(ride.surgeMultiplier), Modifier.weight(1f))
             }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = onReject,
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White.copy(alpha = 0.18f),
-                        contentColor = Color.White
-                    )
-                ) { Text("RECUSAR", fontWeight = FontWeight.Bold, fontSize = 13.sp) }
-                Button(
-                    onClick = onAccept,
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = levelColor
-                    )
-                ) { Text("ACEITAR", fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+            // Endereços quando a plataforma mostra (o motorista decide com isso).
+            if (ride.pickupAddress.isNotBlank() || ride.dropoffAddress.isNotBlank()) {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    if (ride.pickupAddress.isNotBlank()) {
+                        Text(
+                            "Embarque: ${ride.pickupAddress}",
+                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.9f)
+                        )
+                    }
+                    if (ride.dropoffAddress.isNotBlank()) {
+                        Text(
+                            "Destino: ${ride.dropoffAddress}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                    }
+                }
             }
+
+            Text(
+                "Responda no app da plataforma • o MMRota registra sua escolha",
+                fontSize = 11.sp,
+                color = Color.White.copy(alpha = 0.75f)
+            )
         }
     }
 }

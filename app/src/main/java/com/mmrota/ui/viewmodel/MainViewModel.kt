@@ -52,6 +52,42 @@ class MainViewModel @Inject constructor(
     private val _dailyHistory = MutableStateFlow<List<DailySummary>>(emptyList())
     val dailyHistory = _dailyHistory.asStateFlow()
 
+    /** Estatísticas de outcome consolidadas (aceitas/recusadas/perdidas). */
+    data class OutcomeStats(
+        val accepted: Int = 0,
+        val rejected: Int = 0,
+        val lost: Int = 0,
+        val pending: Int = 0,
+        val acceptanceRate: Double = 0.0,
+        val earnedAccepted: Double = 0.0,
+        val earnedRejected: Double = 0.0,
+        val earnedLost: Double = 0.0,
+        val avgEarningsPerKmAccepted: Double = 0.0,
+        val avgEarningsPerHourAccepted: Double = 0.0,
+        val avgEarningsPerKmRejected: Double = 0.0,
+        val avgEarningsPerHourRejected: Double = 0.0,
+        val avgDecisionLatencyMs: Long = 0L,
+        val pendingRate: Double = 0.0
+    )
+
+    private val _outcomeStats = MutableStateFlow<OutcomeStats>(OutcomeStats())
+    val outcomeStats = _outcomeStats.asStateFlow()
+
+    data class PlatformBreakdown(
+        val platform: String,
+        val platformLabel: String,
+        val total: Int,
+        val accepted: Int,
+        val rejected: Int,
+        val lost: Int,
+        val earnedAccepted: Double,
+        val earnedRejected: Double,
+        val acceptanceRate: Double
+    )
+
+    private val _platformBreakdown = MutableStateFlow<List<PlatformBreakdown>>(emptyList())
+    val platformBreakdown = _platformBreakdown.asStateFlow()
+
     private val _isLoading = MutableStateFlow(false)
     val isLoading = _isLoading.asStateFlow()
 
@@ -102,11 +138,109 @@ class MainViewModel @Inject constructor(
                 val start = LocalDate.now().minusDays(29).toString()
                 val end = LocalDate.now().toString()
                 _dailyHistory.value = repository.getDailySummariesByRange(start, end)
+
+                loadOutcomeStats(now)
             } catch (e: Exception) {
                 _message.value = "Erro ao carregar dados: ${e.message}"
             } finally {
                 _isLoading.value = false
             }
+        }
+    }
+
+    private suspend fun loadOutcomeStats(now: Long) {
+        try {
+            val stats = repository.getOutcomeStats(startOfDay(now), now)
+            val pendingCount = repository.getPendingCountByDateRange(startOfDay(now), now)
+
+            var accepted = 0
+            var rejected = 0
+            var lost = 0
+            var earnedAccepted = 0.0
+            var earnedRejected = 0.0
+            var earnedLost = 0.0
+            var avgEpkAccepted = 0.0
+            var avgEphAccepted = 0.0
+            var avgEpkRejected = 0.0
+            var avgEphRejected = 0.0
+
+            for (row in stats) {
+                val outcome = row.outcome ?: continue
+                val cnt = row.cnt
+                val earnings = row.earnings ?: 0.0
+                when (outcome) {
+                    "aceita" -> { accepted = cnt; earnedAccepted = earnings }
+                    "recusada" -> { rejected = cnt; earnedRejected = earnings }
+                    "perdida" -> { lost = cnt; earnedLost = earnings }
+                }
+            }
+
+            // Calc avg R$/km and R$/h from rides directly
+            val allRides = repository.getRidesByDateRange(startOfDay(now), now)
+            val accRides = allRides.filter { it.outcome == "aceita" }
+            val rejRides = allRides.filter { it.outcome == "recusada" }
+            val accDist = accRides.sumOf { it.totalDistanceKm }
+            val accDur = accRides.sumOf { it.estimatedDurationMinutes }.toDouble()
+            val rejDist = rejRides.sumOf { it.totalDistanceKm }
+            val rejDur = rejRides.sumOf { it.estimatedDurationMinutes }.toDouble()
+            if (accDist > 0) avgEpkAccepted = accRides.sumOf { it.estimatedEarnings } / accDist
+            if (accDur > 0) avgEphAccepted = (accRides.sumOf { it.estimatedEarnings } / accDur) * 60
+            if (rejDist > 0) avgEpkRejected = rejRides.sumOf { it.estimatedEarnings } / rejDist
+            if (rejDur > 0) avgEphRejected = (rejRides.sumOf { it.estimatedEarnings } / rejDur) * 60
+
+            val totalDecided = accepted + rejected + lost
+            val totalAll = totalDecided + pendingCount
+            val avgLatency = repository.getAvgDecisionLatencyMs(startOfDay(now), now)
+            _outcomeStats.value = OutcomeStats(
+                accepted = accepted,
+                rejected = rejected,
+                lost = lost,
+                pending = pendingCount,
+                acceptanceRate = if (totalDecided > 0) accepted.toDouble() / totalDecided * 100 else 0.0,
+                earnedAccepted = earnedAccepted,
+                earnedRejected = earnedRejected,
+                earnedLost = earnedLost,
+                avgEarningsPerKmAccepted = avgEpkAccepted,
+                avgEarningsPerHourAccepted = avgEphAccepted,
+                avgEarningsPerKmRejected = avgEpkRejected,
+                avgEarningsPerHourRejected = avgEphRejected,
+                avgDecisionLatencyMs = avgLatency?.toLong() ?: 0L,
+                pendingRate = if (totalAll > 0) pendingCount.toDouble() / totalAll * 100 else 0.0
+            )
+
+            // Build per-platform breakdown
+            val platformStats = repository.getPlatformOutcomeStats(startOfDay(now), now)
+            val platformsMap = mutableMapOf<String, MutableMap<String, Pair<Int, Double>>>()
+            for (row in platformStats) {
+                val plat = row.platform ?: continue
+                val outcome = row.outcome ?: continue
+                val cnt = row.cnt
+                val earn = row.earnings ?: 0.0
+                platformsMap.computeIfAbsent(plat) { mutableMapOf() }[outcome] = cnt to earn
+            }
+            val breakdown = platformsMap.map { (platId, outcomes) ->
+                val a = outcomes["aceita"]?.first ?: 0
+                val r = outcomes["recusada"]?.first ?: 0
+                val l = outcomes["perdida"]?.first ?: 0
+                val p = outcomes["pendente"]?.first ?: 0
+                val ea = outcomes["aceita"]?.second ?: 0.0
+                val er = outcomes["recusada"]?.second ?: 0.0
+                val dec = a + r + l
+                PlatformBreakdown(
+                    platform = platId,
+                    platformLabel = Platform.fromString(platId).label,
+                    total = a + r + l + p,
+                    accepted = a,
+                    rejected = r,
+                    lost = l,
+                    earnedAccepted = ea,
+                    earnedRejected = er,
+                    acceptanceRate = if (dec > 0) a.toDouble() / dec * 100 else 0.0
+                )
+            }.sortedByDescending { it.total }
+            _platformBreakdown.value = breakdown
+        } catch (e: Exception) {
+            DiagLog.e("MMRotaVM", "Erro ao carregar estatísticas de outcome: ${e.message}")
         }
     }
 
@@ -231,8 +365,10 @@ class MainViewModel @Inject constructor(
             file
         } else {
             val file = File(dir, "mmrota_corridas_$now.csv")
-            val header = "id;data;plataforma;distancia_km;duracao_min;ganho_bruto;nota;aceita;recusada;auto_recusada;motivo;custo;lucro_liquido;por_km;por_hora\n"
+            val header = "id;data;plataforma;distancia_km;duracao_min;ganho_bruto;nota;resultado;decidida_em;tempo_decisao_s;pickup_address;dropoff_address;km_total;por_km_total;net_profit;custo;\n"
             val rows = rides.joinToString("\n") { ride ->
+                val decidedAtStr = if (ride.decidedAt > 0) java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale("pt", "BR")).format(java.util.Date(ride.decidedAt)) else ""
+                val decisionSec = if (ride.decisionLatencyMs > 0) String.format("%.1f", ride.decisionLatencyMs / 1000.0) else ""
                 listOf(
                     ride.id,
                     java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale("pt", "BR")).format(java.util.Date(ride.timestamp)),
@@ -241,14 +377,15 @@ class MainViewModel @Inject constructor(
                     ride.estimatedDurationMinutes.toString(),
                     String.format("%.2f", ride.estimatedEarnings),
                     String.format("%.1f", ride.passengerRating),
-                    if (ride.isAccepted) "sim" else "nao",
-                    if (ride.isRejected) "sim" else "nao",
-                    if (ride.autoRejected) "sim" else "nao",
-                    ride.rejectionReason.orEmpty(),
-                    String.format("%.2f", ride.operationalCosts),
+                    ride.outcomeLabel,
+                    decidedAtStr,
+                    decisionSec,
+                    ride.pickupAddress.replace(";", ","),
+                    ride.dropoffAddress.replace(";", ","),
+                    String.format("%.2f", ride.totalDistanceKm),
+                    String.format("%.2f", ride.earningsPerTotalKm),
                     String.format("%.2f", ride.netProfit),
-                    String.format("%.2f", ride.earningsPerKm),
-                    String.format("%.2f", ride.earningsPerHour)
+                    String.format("%.2f", ride.operationalCosts)
                 ).joinToString(";")
             }
             file.writeText(header + rows)

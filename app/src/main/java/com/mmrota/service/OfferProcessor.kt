@@ -4,7 +4,9 @@ import android.content.Context
 import android.provider.Settings
 import com.mmrota.data.SettingsStore
 import com.mmrota.data.db.AppDatabase
+import com.mmrota.data.model.Platform
 import com.mmrota.data.model.RideOffer
+import com.mmrota.data.model.RideOutcome
 import com.mmrota.data.model.SummaryBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +33,10 @@ import java.util.Locale
 object OfferProcessor {
 
     private const val TAG = "MMRotaProcessor"
-    private const val DEDUPE_WINDOW_MS = 12_000L
+    /** Só junta os canais da MESMA oferta (chegam em milissegundos). */
+    private const val DEDUPE_WINDOW_MS = 5_000L
+    /** Tempo típico de vida do card de oferta: depois disso, consideramos perdida. */
+    private const val PENDING_TIMEOUT_MS = 20_000L
 
     private var appContext: Context? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -39,6 +44,13 @@ object OfferProcessor {
 
     private val dedupeLock = Any()
     private val recent = LinkedHashMap<String, Long>()
+
+    /**
+     * Oferta exibida e ainda sem decisão, por plataforma. É contra ela que o
+     * serviço de acessibilidade cruza o toque do motorista no app.
+     */
+    private val pendingLock = Any()
+    private val pending = LinkedHashMap<Platform, RideOffer>()
 
     @Volatile
     private var notifier: NotificationService? = null
@@ -50,7 +62,12 @@ object OfferProcessor {
         scope.launch {
             runCatching {
                 SettingsStore.read(context)
-                AppDatabase.getInstance(context).rideDao()
+                val dao = AppDatabase.getInstance(context).rideDao()
+                // Fecha ofertas que ficaram em aberto quando o app morreu.
+                dao.expirePendingOffers(
+                    cutoff = System.currentTimeMillis() - PENDING_TIMEOUT_MS,
+                    now = System.currentTimeMillis()
+                )
             }
         }
     }
@@ -70,33 +87,44 @@ object OfferProcessor {
             return
         }
 
+        // ── 1) Card na tela o quanto antes ────────────────────────
+        // Antes, settings e banco eram lidos antes de mostrar o card: ~318 ms
+        // de fila. Agora as configurações vêm do espelho em memória e o card
+        // sai primeiro; persistir é problema do passo 2.
+        val settings = runCatching { SettingsStore.peek(context) }
+            .getOrDefault(SettingsStore.read(context))
+        val metrics = calculation.calculateRideMetrics(offer, settings)
+        val (shouldReject, reason) = calculation.shouldAutoReject(metrics, settings)
+
+        // O app não responde mais pela corrida: o filtro só marca a
+        // recomendação. Quem aceita/recusa é o motorista, no app dele.
+        val finalRide = if (settings.autoRejectEnabled && shouldReject) {
+            metrics.copy(autoRejected = true, rejectionReason = reason?.label)
+        } else {
+            metrics
+        }
+
+        if (settings.overlayEnabled) {
+            if (Settings.canDrawOverlays(context)) {
+                runCatching { RideOverlayService.show(context, finalRide) }
+                    .onFailure { DiagLog.w(TAG, "Falha no overlay: ${it.message}") }
+            } else {
+                DiagLog.w(TAG, "Overlay habilitado, mas sem permissão de sobreposição")
+            }
+        }
+        markPending(finalRide)
+
+        DiagLog.i(
+            TAG,
+            "✅ [$origin] ${finalRide.platform.label} R$ ${"%.2f".format(finalRide.estimatedEarnings)} " +
+                "${"%.1f".format(finalRide.distanceKm)}km ${finalRide.estimatedDurationMinutes}min " +
+                "líquido=R$ ${"%.2f".format(finalRide.netProfit)}" +
+                if (finalRide.autoRejected) " (recomendação de recusa: ${finalRide.rejectionReason})" else ""
+        )
+
+        // ── 2) Persistência, notificação e resumo ─────────────────
         scope.launch {
             try {
-                val settings = SettingsStore.read(context)
-                val metrics = calculation.calculateRideMetrics(offer, settings)
-                val (shouldReject, reason) = calculation.shouldAutoReject(metrics, settings)
-
-                val finalRide = if (settings.autoRejectEnabled && shouldReject) {
-                    metrics.copy(
-                        isRejected = true,
-                        autoRejected = true,
-                        rejectionReason = reason?.label
-                    )
-                } else {
-                    metrics
-                }
-
-                // Card e notificação primeiro, banco depois: são eles que o
-                // motorista precisa ver antes da oferta expirar.
-                if (settings.overlayEnabled) {
-                    if (Settings.canDrawOverlays(context)) {
-                        runCatching { RideOverlayService.show(context, finalRide) }
-                            .onFailure { DiagLog.w(TAG, "Falha no overlay: ${it.message}") }
-                    } else {
-                        DiagLog.w(TAG, "Overlay habilitado, mas sem permissão de sobreposição")
-                    }
-                }
-
                 if (settings.notificationsEnabled && settings.showRideNotification) {
                     runCatching {
                         (notifier ?: NotificationService(context).also { notifier = it })
@@ -106,14 +134,6 @@ object OfferProcessor {
 
                 val dao = AppDatabase.getInstance(context).rideDao()
                 dao.insertRide(finalRide)
-
-                DiagLog.i(
-                    TAG,
-                    "✅ [$origin] ${finalRide.platform.label} R$ ${"%.2f".format(finalRide.estimatedEarnings)} " +
-                        "${"%.1f".format(finalRide.distanceKm)}km ${finalRide.estimatedDurationMinutes}min " +
-                        "líquido=R$ ${"%.2f".format(finalRide.netProfit)}" +
-                        if (finalRide.autoRejected) " (auto-recusada: ${finalRide.rejectionReason})" else ""
-                )
 
                 // Resumo do dia por último: são consultas em todas as corridas do
                 // dia e não podem segurar a exibição da oferta.
@@ -125,44 +145,73 @@ object OfferProcessor {
         }
     }
 
+    // ── Observação da decisão do motorista ────────────────────────
+
+    private fun markPending(ride: RideOffer) {
+        synchronized(pendingLock) { pending[ride.platform] = ride }
+        scope.launch {
+            kotlinx.coroutines.delay(PENDING_TIMEOUT_MS)
+            expireIfPending(ride.id)
+        }
+    }
+
     /**
-     * Atualiza a oferta depois que o motorista toca em Aceitar/Recusar no
-     * overlay ou na notificação. A ação real no app da plataforma é feita
-     * pelo AccessibilityService via [OfferActionBridge].
+     * O motorista respondeu no app da plataforma. O MMRota não toca em nada:
+     * só cruza o toque observado com a oferta que está na tela.
      */
-    fun markAction(rideId: String, accepted: Boolean) {
+    fun recordOutcome(platform: Platform, accepted: Boolean, source: String = "clique") {
+        val ride = synchronized(pendingLock) { pending[platform] } ?: return
+        resolve(ride.id, if (accepted) RideOutcome.ACCEPTED else RideOutcome.REJECTED, source)
+    }
+
+    /** A viagem começou: se havia oferta em aberto nessa plataforma, foi aceita. */
+    fun recordAcceptedByTrip(platform: Platform) {
+        recordOutcome(platform, accepted = true, source = "viagem iniciada")
+    }
+
+    private fun expireIfPending(rideId: String) {
+        val stillPending = synchronized(pendingLock) { pending.values.any { it.id == rideId } }
+        if (!stillPending) return
+        resolve(rideId, RideOutcome.EXPIRED, "tempo esgotado")
+    }
+
+    private fun resolve(rideId: String, outcome: String, source: String) {
         val context = appContext ?: return
-        if (rideId.isEmpty()) return
+        val ride = synchronized(pendingLock) {
+            val entry = pending.entries.firstOrNull { it.value.id == rideId }
+            if (entry != null) pending.remove(entry.key) else null
+        } ?: return
         scope.launch {
             runCatching {
                 val dao = AppDatabase.getInstance(context).rideDao()
-                // O card aparece antes de gravar: se o motorista responder muito
-                // rápido, espera a gravação terminar em vez de perder a ação.
-                var ride = dao.getRideById(rideId)
-                if (ride == null) {
+                var stored = dao.getRideById(rideId)
+                if (stored == null) {
+                    // O card aparece antes de gravar: se a resposta vier muito
+                    // rápido, espera a gravação terminar em vez de perder.
                     kotlinx.coroutines.delay(350)
-                    ride = dao.getRideById(rideId)
+                    stored = dao.getRideById(rideId)
                 }
-                ride ?: return@runCatching
-                val updated = ride.copy(
-                    isAccepted = accepted,
-                    isRejected = !accepted,
-                    autoRejected = false
+                val decidedAt = System.currentTimeMillis()
+                val updated = (stored ?: ride).copy(
+                    outcome = outcome,
+                    decidedAt = decidedAt,
+                    decisionLatencyMs = (decidedAt - ride.timestamp).coerceAtLeast(0),
+                    isAccepted = outcome == RideOutcome.ACCEPTED,
+                    isRejected = outcome == RideOutcome.REJECTED || outcome == RideOutcome.EXPIRED
                 )
                 dao.updateRide(updated)
                 updateTodaySummary(context)
-                // Remove a notificação da oferta respondida — antes ela ficava
-                // presa na gaveta mesmo depois de aceitar/recusar no overlay.
                 runCatching {
                     (notifier ?: NotificationService(context).also { notifier = it })
                         .cancelRideNotification(rideId)
                 }
+                RideOverlayService.notifyDecision(outcome == RideOutcome.ACCEPTED)
                 DiagLog.i(
                     TAG,
-                    "✅ Ação registrada: ${ride.platform.label} R$ ${"%.2f".format(ride.estimatedEarnings)} " +
-                        if (accepted) "ACEITA" else "RECUSADA"
+                    "👁 ${updated.platform.label} R$ ${"%.2f".format(updated.estimatedEarnings)} " +
+                        "${updated.outcomeLabel.uppercase()} (observado: $source, ${updated.decisionLatencyMs} ms)"
                 )
-            }.onFailure { DiagLog.w(TAG, "Falha ao registrar ação: ${it.message}") }
+            }.onFailure { DiagLog.w(TAG, "Falha ao registrar decisão: ${it.message}") }
         }
     }
 

@@ -106,20 +106,8 @@ class NotificationService @Inject constructor(
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        fun actionPendingIntent(action: String, offset: Int): PendingIntent {
-            val actionIntent = Intent(context, NotificationDismissReceiver::class.java).apply {
-                this.action = action
-                putExtra("ride_id", ride.id)
-            }
-            return PendingIntent.getBroadcast(
-                context, ride.id.hashCode() + offset, actionIntent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-        }
-
-        val acceptPendingIntent = actionPendingIntent(NotificationDismissReceiver.ACTION_ACCEPT, 1)
-        val rejectPendingIntent = actionPendingIntent(NotificationDismissReceiver.ACTION_REJECT, 2)
-
+        // Sem botões: a resposta é dada no app da plataforma. A notificação só
+        // repete o que o card mostra, para quando o overlay estiver escondido.
         val notification = NotificationCompat.Builder(context, CHANNEL_RIDE_OFFERS)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("${ride.platform.label} • ${ride.formattedEarnings}")
@@ -131,6 +119,9 @@ class NotificationService @Inject constructor(
                         "📈 ${ride.formattedEarningsPerKm} | ${ride.formattedEarningsPerHour}\n" +
                         "💚 Lucro líquido: ${ride.formattedNetProfit}\n" +
                         "⏱ ${ride.formattedDistance} • ${ride.formattedDuration} • embarque ${"%.1f".format(ride.pickupDistanceKm)} km\n" +
+                        (if (ride.dropoffAddress.isNotBlank()) "📍 Destino: ${ride.dropoffAddress}\n" else "") +
+                        (if (ride.pickupAddress.isNotBlank()) "🚗 Embarque: ${ride.pickupAddress}\n" else "") +
+                        "🛣 Total com embarque: ${"%.1f".format(ride.totalDistanceKm)} km (${ride.formattedEarningsPerTotalKm})\n" +
                         "⭐ Nota do passageiro: ${ride.formattedPassengerRating}\n" +
                         "🏷 ${ride.profitabilityLevel.label} — ${ride.profitabilityLevel.description}"
                     )
@@ -143,20 +134,6 @@ class NotificationService @Inject constructor(
             .setColorized(true)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .addAction(
-                NotificationCompat.Action.Builder(
-                    android.R.drawable.checkbox_on_background,
-                    "Aceitar",
-                    acceptPendingIntent
-                ).build()
-            )
-            .addAction(
-                NotificationCompat.Action.Builder(
-                    android.R.drawable.ic_menu_close_clear_cancel,
-                    "Recusar",
-                    rejectPendingIntent
-                ).build()
-            )
             .setVibrate(longArrayOf(0, 200, 100, 200))
             .build()
 
@@ -226,38 +203,17 @@ class NotificationService @Inject constructor(
     }
 }
 
+/** Fecha a notificação da oferta quando o motorista já decidiu. */
 class NotificationDismissReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val rideId = intent.getStringExtra("ride_id") ?: ""
-        when (intent.action) {
-            ACTION_ACCEPT -> respond(context, rideId, accept = true)
-            ACTION_REJECT -> respond(context, rideId, accept = false)
-            "DISMISS_RIDE" -> {
-                if (rideId.isNotEmpty()) {
-                    NotificationManagerCompat.from(context).cancel(rideId.hashCode())
-                }
-            }
-        }
-    }
-
-    private fun respond(context: Context, rideId: String, accept: Boolean) {
-        val clicked = if (accept) OfferActionBridge.accept() else OfferActionBridge.reject()
-        if (clicked && rideId.isNotEmpty()) {
-            OfferProcessor.markAction(rideId, accept)
-        }
-        val message = when {
-            clicked && accept -> "Aceite enviado ao app"
-            clicked -> "Recusa enviada ao app"
-            else -> "Abra o app da plataforma para responder"
-        }
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        if (intent.action != DISMISS_RIDE) return
+        val rideId = intent.getStringExtra("ride_id") ?: return
         if (rideId.isNotEmpty()) {
             NotificationManagerCompat.from(context).cancel(rideId.hashCode())
         }
     }
 
     companion object {
-        const val ACTION_ACCEPT = "ACCEPT_RIDE"
-        const val ACTION_REJECT = "REJECT_RIDE"
+        const val DISMISS_RIDE = "DISMISS_RIDE"
     }
 }

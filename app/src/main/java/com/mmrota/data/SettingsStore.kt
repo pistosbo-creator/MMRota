@@ -23,7 +23,15 @@ object SettingsStore {
         encodeDefaults = true
     }
 
+    /**
+     * Última configuração lida, para o [com.mmrota.service.OfferProcessor]
+     * mostrar o card sem esperar leitura de disco (eram ~300 ms de atraso).
+     */
+    @Volatile
+    private var cached: UserSettings? = null
+
     fun save(context: Context, settings: UserSettings) {
+        cached = settings
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_SETTINGS_JSON, json.encodeToString(settings))
             .putBoolean("overlay_enabled", settings.overlayEnabled)
@@ -33,11 +41,15 @@ object SettingsStore {
             .apply()
     }
 
+    /** Configuração em memória; lê do disco só na primeira vez. */
+    fun peek(context: Context): UserSettings = cached ?: read(context).also { cached = it }
+
     fun read(context: Context): UserSettings {
+        cached?.let { return it }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_SETTINGS_JSON, null)
         if (!raw.isNullOrBlank()) {
-            runCatching { return json.decodeFromString<UserSettings>(raw) }
+            runCatching { return json.decodeFromString<UserSettings>(raw).also { cached = it } }
         }
         // Compatibilidade com versões antigas que só gravavam as flags booleanas.
         return UserSettings(

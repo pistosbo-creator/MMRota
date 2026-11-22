@@ -336,4 +336,23 @@ class OfferParserTest {
         assertNotNull(ride)
         assertEquals(1.5, ride!!.surgeMultiplier, 0.001)
     }
+
+    @Test
+    fun `extrai embarque e destino do cartao`() {
+        val (pickup, dropoff) = OfferParser.extractAddresses(
+            "R\$ 14,46 · 12 min · 5,3 km · 4,9 ★ · Passageiro " +
+                "Embarque: Av. Paulista, 1000 Destino: Rua das Palmeiras, 120 ✕ Recusar Aceitar"
+        )
+        assertEquals("Av. Paulista, 1000", pickup)
+        assertEquals("Rua das Palmeiras, 120", dropoff)
+    }
+
+    @Test
+    fun `endereco sem rotulo vai para o destino`() {
+        val (pickup, dropoff) = OfferParser.extractAddresses(
+            "R\$ 20,00 · 9 min · 4,0 km · Rua das Acácias, 55"
+        )
+        assertEquals("", pickup)
+        assertEquals("Rua das Acácias, 55", dropoff)
+    }
 }
