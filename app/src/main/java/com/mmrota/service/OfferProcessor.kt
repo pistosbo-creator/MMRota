@@ -37,6 +37,10 @@ object OfferProcessor {
     private const val DEDUPE_WINDOW_MS = 5_000L
     /** Tempo típico de vida do card de oferta: depois disso, consideramos perdida. */
     private const val PENDING_TIMEOUT_MS = 20_000L
+    /** Janela para casar um toque que chegou antes de o MMRota ler a oferta. */
+    private const val EARLY_DECISION_WINDOW_MS = 5_000L
+    /** Cliques do mesmo toque chegam em rajada (nó e container). */
+    private const val BURST_WINDOW_MS = 1_200L
 
     private var appContext: Context? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -51,6 +55,8 @@ object OfferProcessor {
      */
     private val pendingLock = Any()
     private val pending = LinkedHashMap<Platform, RideOffer>()
+    private val earlyLock = Any()
+    private val early = LinkedHashMap<Platform, Pair<Boolean, Long>>()
 
     @Volatile
     private var notifier: NotificationService? = null
@@ -134,6 +140,7 @@ object OfferProcessor {
 
                 val dao = AppDatabase.getInstance(context).rideDao()
                 dao.insertRide(finalRide)
+                applyEarlyDecision(finalRide)
 
                 // Resumo do dia por último: são consultas em todas as corridas do
                 // dia e não podem segurar a exibição da oferta.
@@ -160,13 +167,47 @@ object OfferProcessor {
      * só cruza o toque observado com a oferta que está na tela.
      */
     fun recordOutcome(platform: Platform, accepted: Boolean, source: String = "clique") {
-        val ride = synchronized(pendingLock) { pending[platform] } ?: return
+        val ride = synchronized(pendingLock) { pending[platform] }
+        if (ride == null) {
+            // Só o clique do motorista pode chegar antes da leitura: a tela de
+            // viagem é vista a cada varredura e não pode ficar guardada como
+            // decisão para a próxima oferta (isso marcaria aceite sozinho).
+            if (source.startsWith("clique")) bufferEarlyDecision(platform, accepted)
+            return
+        }
         resolve(ride.id, if (accepted) RideOutcome.ACCEPTED else RideOutcome.REJECTED, source)
+    }
+
+    private fun bufferEarlyDecision(platform: Platform, accepted: Boolean) {
+        val now = System.currentTimeMillis()
+        synchronized(earlyLock) {
+            val previous = early[platform]
+            // Rajada de cliques do mesmo toque (nó + container) não conta várias vezes.
+            if (previous != null && now - previous.second < BURST_WINDOW_MS) return
+            early[platform] = accepted to now
+        }
+        DiagLog.i(TAG, "⏳ decisão observada antes da oferta (${platform.label}): aguardando leitura")
+    }
+
+    /** Aplica uma decisão que chegou antes da oferta ser lida. */
+    private fun applyEarlyDecision(ride: RideOffer) {
+        val (accepted, at) = synchronized(earlyLock) { early.remove(ride.platform) } ?: return
+        val age = System.currentTimeMillis() - at
+        if (age > EARLY_DECISION_WINDOW_MS) return
+        DiagLog.i(TAG, "↩ decisão adiantada aplicada (${age} ms): ${ride.platform.label} ${if (accepted) "aceita" else "recusada"}")
+        resolve(
+            ride.id,
+            if (accepted) RideOutcome.ACCEPTED else RideOutcome.REJECTED,
+            "clique (antes da leitura)"
+        )
     }
 
     /** A viagem começou: se havia oferta em aberto nessa plataforma, foi aceita. */
     fun recordAcceptedByTrip(platform: Platform) {
-        recordOutcome(platform, accepted = true, source = "viagem iniciada")
+        // Sem oferta em aberto não há o que concluir: a tela de viagem aparece
+        // em toda varredura e não pode virar um "aceite" solto.
+        val ride = synchronized(pendingLock) { pending[platform] } ?: return
+        resolve(ride.id, RideOutcome.ACCEPTED, "viagem iniciada")
     }
 
     private fun expireIfPending(rideId: String) {

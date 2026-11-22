@@ -2,10 +2,8 @@ package com.mmrota.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
-import android.accessibilityservice.GestureDescription
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
-import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
@@ -48,16 +46,7 @@ class OfferAccessibilityService : AccessibilityService() {
     private var retryCount = 0
     private var lastOfferPlatformId: String? = null
 
-    /** Bounds dos botões reais da oferta, usados como fallback de toque. */
-    private data class ActionTarget(
-        val platformId: String,
-        val accept: Rect?,
-        val reject: Rect?,
-        val capturedAt: Long,
-        /** true quando o rect foi estimado pelo overlay, não lido da tela. */
-        val estimated: Boolean = false
-    )
-    private val actionTargets = LinkedHashMap<String, ActionTarget>()
+
     /** Assinatura do cartão que está na tela agora, por plataforma. */
     private val lastSignatures = HashMap<String, Pair<String, Long>>()
     /** Desde quando o cartão deixou de aparecer (para não reabrir por piscada). */
@@ -447,6 +436,7 @@ class OfferAccessibilityService : AccessibilityService() {
             takeScreenshot(Display.DEFAULT_DISPLAY, ocrExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(result: ScreenshotResult) {
+                        var cropped: Bitmap? = null
                         try {
                             val bitmap = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
                             if (bitmap == null) { result.hardwareBuffer.close(); isOcrRunning = false; return }
@@ -454,12 +444,11 @@ class OfferAccessibilityService : AccessibilityService() {
                             bitmap.recycle(); result.hardwareBuffer.close()
                             if (sw == null) { isOcrRunning = false; return }
                             val cropTop = ocrCropTop(sw.height)
-                            val cropped = if (cropTop > 0) {
-                                Bitmap.createBitmap(sw, 0, cropTop, sw.width, sw.height - cropTop)
+                            cropped = if (cropTop > 0) {
+                                Bitmap.createBitmap(sw, 0, cropTop, sw.width, sw.height - cropTop).also { sw.recycle() }
                             } else {
                                 sw
                             }
-                            if (cropped !== sw) sw.recycle()
                             DiagLog.i(
                                 TAG,
                                 "📸 OCR frame ${cropped.width}x${cropped.height} " +
@@ -468,7 +457,7 @@ class OfferAccessibilityService : AccessibilityService() {
                             val image = InputImage.fromBitmap(cropped, 0)
                             textRecognizer.process(image)
                                 .addOnSuccessListener(ocrExecutor) { visionText ->
-                                    cropped.recycle()
+                                    cropped?.recycle()
                                     val lines = visionText.textBlocks.flatMap { it.lines.map { l -> l.text } }
                                     val joined = lines.joinToString(" ")
                                     val now = System.currentTimeMillis()
@@ -509,12 +498,12 @@ class OfferAccessibilityService : AccessibilityService() {
                                     isOcrRunning = false
                                 }
                                 .addOnFailureListener(ocrExecutor) { e ->
-                                    cropped.recycle()
+                                    cropped?.recycle()
                                     DiagLog.w(TAG, "OCR falhou: ${e.message}")
                                     isOcrRunning = false
                                 }
-                        } catch (e: Exception) {
-                            DiagLog.w(TAG, "OCR erro: ${e.message}")
+                        } finally {
+                            runCatching { cropped?.recycle() }
                             isOcrRunning = false
                         }
                     }
@@ -554,265 +543,6 @@ class OfferAccessibilityService : AccessibilityService() {
         }.getOrNull()
         if (visible != null) return visible
         return lastOfferPlatformId?.let { id -> Platform.values().firstOrNull { it.id == id } }
-    }
-
-    // ── Ações reais (Aceitar/Recusar) ─────────────────────────────
-
-    /**
-     * Procura o botão real da plataforma e clica nele. Primeiro tenta o nó
-     * acessível (ACTION_CLICK) e, se o app não expõe o botão, toca nas
-     * coordenadas capturadas durante a leitura do cartão.
-     */
-    fun performOfferAction(accept: Boolean): Boolean {
-        val keywords = if (accept) ACCEPT_TEXTS else REJECT_TEXTS
-        val roots = ArrayList<AccessibilityNodeInfo>(4)
-        try {
-            windows?.forEach { window ->
-                runCatching { window.root }.getOrNull()?.let { roots.add(it) }
-            }
-        } catch (_: Exception) {
-            // Alguns fabricantes lançam ao acessar `windows`; usa a janela ativa.
-        }
-        if (roots.isEmpty()) {
-            rootInActiveWindow?.let { roots.add(it) }
-        }
-
-        DiagLog.i(
-            TAG,
-            "👆 ação=${if (accept) "aceitar" else "recusar"} janelas=${roots.size} " +
-                "plataforma=${lastOfferPlatformId ?: "?"}"
-        )
-        for (root in roots) {
-            val pkg = root.packageName?.toString().orEmpty()
-            if (pkg == packageName) continue
-            if (OfferParser.platformFor(pkg) == null) continue
-            DiagLog.i(TAG, "👆 procurando em $pkg (${keywords.joinToString("/")})")
-            if (clickActionInRoot(root, keywords)) {
-                DiagLog.i(TAG, "👆 ${if (accept) "Aceite" else "Recusa"} acionado via nó ($pkg)")
-                return true
-            }
-        }
-
-        val platformId = lastOfferPlatformId
-        val target = platformId?.let { actionTargets[it] }
-        val fresh = target != null && System.currentTimeMillis() - target.capturedAt < ACTION_TARGET_TTL_MS
-
-        // 1) Retângulos lidos de verdade da árvore de acessibilidade.
-        if (fresh && target != null && !target.estimated) {
-            val rect = if (accept) target.accept else target.reject
-            if (rect != null && tap(rect)) {
-                DiagLog.i(
-                    TAG,
-                    "👆 ${if (accept) "Aceite" else "Recusa"} por nó em (${rect.centerX()}, ${rect.centerY()})"
-                )
-                return true
-            }
-        }
-
-        // 2) Coordenadas reais dos botões lidas por captura de tela (OCR).
-        //    Vêm antes da estimativa: são o que está realmente na tela.
-        val captured = if (accept) ActionPointStore.accept() else ActionPointStore.reject()
-        if (captured != null && tap(captured)) {
-            DiagLog.i(
-                TAG,
-                "👆 ${if (accept) "Aceite" else "Recusa"} por captura em " +
-                    "(${captured.centerX()}, ${captured.centerY()})"
-            )
-            return true
-        }
-
-        // Nunca chutar posição: o toque dispara mesmo errando e, no Uber, o lado
-        // direito é o Aceitar — chutar podia aceitar a corrida. Sem coordenadas
-        // reais, pede uma leitura imediata e deixa o chamador tentar de novo.
-        ScreenCaptureService.requestImmediateFrame()
-        DiagLog.w(
-            TAG,
-            "❌ Sem coordenadas reais para ${if (accept) "aceitar" else "recusar"} — " +
-                "pedindo leitura da tela (nó=${fresh && target != null})"
-        )
-        return false
-    }
-
-    private fun clickActionInRoot(root: AccessibilityNodeInfo, keywords: List<String>): Boolean {
-        val target = searchActionNode(root, keywords) ?: return false
-        val rect = boundsOf(target)
-        DiagLog.i(
-            TAG,
-            "👆 alvo texto='${target.text ?: target.contentDescription ?: "?"}' " +
-                "clickable=${target.isClickable} bounds=${rect?.toShortString() ?: "?"}"
-        )
-        if (target.isEnabled && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-        return rect != null && tap(rect)
-    }
-
-    /**
-     * Busca em camadas: primeiro o índice nativo (rápido) e depois a árvore
-     * completa, porque alguns apps só expõem o botão via contentDescription.
-     */
-    private fun searchActionNode(root: AccessibilityNodeInfo, keywords: List<String>): AccessibilityNodeInfo? {
-        for (keyword in keywords) {
-            val nodes = try {
-                root.findAccessibilityNodeInfosByText(keyword)
-            } catch (_: Exception) {
-                emptyList()
-            }
-            for (node in nodes) {
-                if (!node.isVisibleToUser) continue
-                return clickableAncestor(node) ?: node
-            }
-        }
-
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        var visited = 0
-        while (queue.isNotEmpty() && visited < MAX_NODES_PER_SCAN) {
-            val node = queue.removeFirst()
-            visited++
-            if (node.isVisibleToUser) {
-                val label = listOfNotNull(
-                    node.text?.toString(),
-                    node.contentDescription?.toString(),
-                    node.hintText?.toString()
-                ).joinToString(" ").lowercase()
-                if (keywords.any { label.contains(it.lowercase()) }) {
-                    return clickableAncestor(node) ?: node
-                }
-            }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it) }
-            }
-        }
-        return null
-    }
-
-    private fun captureActionTargets(root: AccessibilityNodeInfo, platform: Platform) {
-        val acceptNode = searchActionNode(root, ACCEPT_TEXTS)
-        val rejectNode = searchActionNode(root, REJECT_TEXTS)
-
-        // Se a busca por nós acessíveis encontrou os botões, grava como antes.
-        if (acceptNode != null || rejectNode != null) {
-            val acceptRect = boundsOf(acceptNode)
-            var rejectRect = boundsOf(rejectNode)
-            // O botão de recusar do Uber é um X sem texto: não aparece na busca.
-            // Procura um nó clicável na mesma linha, à esquerda do Aceitar.
-            if (rejectRect == null && acceptRect != null) {
-                rejectRect = findClickableLeftOf(root, acceptRect)
-            }
-            // Último recurso: quadrado do tamanho do Aceitar logo à esquerda dele.
-            if (rejectRect == null && acceptRect != null) {
-                rejectRect = squareLeftOf(acceptRect)
-            }
-            actionTargets[platform.id] = ActionTarget(
-                platformId = platform.id,
-                accept = acceptRect,
-                reject = rejectRect,
-                capturedAt = System.currentTimeMillis()
-            )
-            DiagLog.i(
-                TAG,
-                "🎯 captureActionTargets: aceitar=${acceptRect?.toShortString() ?: "-"} " +
-                    "recusar=${rejectRect?.toShortString() ?: "-"}"
-            )
-            return
-        }
-
-        // Botões renderizados em Canvas: as coordenadas vêm do OCR da captura de
-        // tela (ActionPointStore). Aqui não se estima mais nada — estimativa
-        // errada aceitava a corrida em vez de recusar.
-        DiagLog.i(
-            TAG,
-            "🎯 captureActionTargets: botões fora da árvore — aguardando OCR da captura"
-        )
-    }
-
-    /**
-     * Procura o botão de recusar pela posição: um nó clicável cujo centro fica
-     * na mesma faixa vertical do Aceitar e à esquerda dele.
-     */
-    private fun findClickableLeftOf(root: AccessibilityNodeInfo, accept: Rect): Rect? {
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        var visited = 0
-        var best: Rect? = null
-        var bestDistance = Int.MAX_VALUE
-        while (queue.isNotEmpty() && visited < MAX_NODES_PER_SCAN) {
-            val node = queue.removeFirst()
-            visited++
-            val rect = Rect()
-            var usable = false
-            if (node.isVisibleToUser && node.isClickable) {
-                runCatching { node.getBoundsInScreen(rect) }
-                usable = rect.width() in 40..(accept.width()) &&
-                    rect.height() in (accept.height() / 2)..(accept.height() * 2)
-            }
-            if (usable) {
-                val sameRow = kotlin.math.abs(rect.centerY() - accept.centerY()) <= accept.height()
-                if (sameRow && rect.right <= accept.left) {
-                    val distance = accept.left - rect.right
-                    if (distance < bestDistance) {
-                        bestDistance = distance
-                        best = Rect(rect)
-                    }
-                }
-            }
-            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
-        }
-        return best
-    }
-
-    /** Quadrado do tamanho do Aceitar, encostado à esquerda dele (o X do Uber). */
-    private fun squareLeftOf(accept: Rect): Rect {
-        val side = accept.height()
-        val gap = (side * 0.15f).toInt()
-        val right = accept.left - gap
-        return Rect(right - side, accept.top, right, accept.bottom)
-    }
-
-    private fun findActionNode(root: AccessibilityNodeInfo, keywords: List<String>): AccessibilityNodeInfo? {
-        for (keyword in keywords) {
-            val nodes = try {
-                root.findAccessibilityNodeInfosByText(keyword)
-            } catch (_: Exception) {
-                emptyList()
-            }
-            for (node in nodes) {
-                if (!node.isVisibleToUser) continue
-                val target = clickableAncestor(node) ?: node
-                if (target.isVisibleToUser) return target
-            }
-        }
-        return null
-    }
-
-    private fun clickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        var current: AccessibilityNodeInfo? = node
-        var depth = 0
-        while (current != null && depth < 6) {
-            if (current.isClickable && current.isEnabled) return current
-            current = try { current.parent } catch (_: Exception) { null }
-            depth++
-        }
-        return null
-    }
-
-    private fun boundsOf(node: AccessibilityNodeInfo?): Rect? {
-        if (node == null || !node.isVisibleToUser) return null
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        return if (rect.width() > 0 && rect.height() > 0) rect else null
-    }
-
-    private fun tap(rect: Rect): Boolean {
-        return try {
-            val path = Path().apply { moveTo(rect.exactCenterX(), rect.exactCenterY()) }
-            val gesture = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, 50))
-                .build()
-            dispatchGesture(gesture, null, null)
-        } catch (e: Exception) {
-            DiagLog.w(TAG, "Falha no toque: ${e.message}")
-            false
-        }
     }
 
     // ── Coleta de texto ───────────────────────────────────────────
@@ -885,16 +615,8 @@ class OfferAccessibilityService : AccessibilityService() {
         const val RETRY_SCAN_MS = 200L
         const val MAX_RETRY_SCANS = 3
         const val OCR_THROTTLE_MS = 350L
-        const val ACTION_TARGET_TTL_MS = 12_000L
-
         const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 
-        val ACCEPT_TEXTS = listOf(
-            "Aceitar corrida", "Aceitar viagem", "Aceitar", "Accept", "Aceito"
-        )
-        val REJECT_TEXTS = listOf(
-            "Recusar corrida", "Recusar viagem", "Recusar", "Rejeitar", "Decline", "Não aceitar"
-        )
         const val NOTIFICATION_TIMEOUT_MS = 120L
         const val MAX_DEPTH = 60
         const val MAX_NODES_PER_SCAN = 4000
