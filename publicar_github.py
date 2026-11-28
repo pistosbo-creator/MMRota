@@ -17,7 +17,6 @@ ROOT = Path(__file__).resolve().parent
 REPO = "pistosbo-creator/MMRota"
 BRANCH_LOCAL = "master"
 BRANCH_REMOTE = "main"
-COLLABORATOR_TO_REMOVE = "codebuff-team"
 TAG = "v1.0.0"
 APK = ROOT / "MMRota-1.0.0.apk"
 GIT = shutil.which("git") or "git"
@@ -51,12 +50,6 @@ class App:
         actions.grid(row=4, column=0, columnspan=3, pady=12, sticky="w")
         self.run_btn = ttk.Button(actions, text="Publicar tudo", command=self.start)
         self.run_btn.pack(side=tk.LEFT)
-        self.remove_collaborator_btn = ttk.Button(
-            actions,
-            text=f"Remover {COLLABORATOR_TO_REMOVE}",
-            command=self.start_remove_collaborator,
-        )
-        self.remove_collaborator_btn.pack(side=tk.LEFT, padx=(8, 0))
 
         self.log = scrolledtext.ScrolledText(frame, height=24, state="disabled", wrap=tk.WORD)
         self.log.grid(row=5, column=0, columnspan=3, sticky="nsew")
@@ -249,33 +242,6 @@ class App:
         except HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"HTTP {exc.code} em {url}: {detail[:500]}") from exc
-
-    def remove_collaborator(self, token: str):
-        url = f"https://api.github.com/repos/{REPO}/collaborators/{COLLABORATOR_TO_REMOVE}"
-        self.api_request(token, url, method="DELETE")
-        self.out(f"Collaborator {COLLABORATOR_TO_REMOVE} removido do repositório.")
-
-    def start_remove_collaborator(self):
-        if self.running:
-            return
-        if not messagebox.askyesno(
-            "Confirmar",
-            f"Revogar o acesso de {COLLABORATOR_TO_REMOVE} ao repositório {REPO}?",
-        ):
-            return
-
-        try:
-            _, token = self.get_credentials()
-        except RuntimeError as exc:
-            messagebox.showerror("Erro", str(exc))
-            return
-
-        def action():
-            self.out(f"===> Removendo colaborador {COLLABORATOR_TO_REMOVE}")
-            self.remove_collaborator(token)
-            messagebox.showinfo("Sucesso", f"{COLLABORATOR_TO_REMOVE} removido.")
-
-        self.start_worker(action, disable=(self.remove_collaborator_btn,))
 
     def start(self):
         if self.running:
