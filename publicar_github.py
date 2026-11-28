@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Publica o MMRota no GitHub: código, tags e APK via interface Tkinter."""
+
+import os
+import re
+import shutil
+import subprocess
+import tkinter as tk
+from pathlib import Path
+from tkinter import messagebox, scrolledtext, ttk
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parent
+REPO = "pistosbo-creator/MMRota"
+BRANCH_LOCAL = "master"
+BRANCH_REMOTE = "main"
+TAG = "v1.0.0"
+APK = ROOT / "MMRota-1.0.0.apk"
+GIT = shutil.which("git") or "git"
+
+
+class App:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title("Publicar MMRota no GitHub")
+        self.root.geometry("820x620")
+        self.running = False
+
+        frame = ttk.Frame(root, padding=12)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(frame, text=f"Repositório: {REPO}").grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(frame, text=f"Diretório: {ROOT}").grid(row=1, column=0, columnspan=3, sticky="w")
+
+        ttk.Label(frame, text="Usuário:").grid(row=2, column=0, sticky="w", pady=(10, 2))
+        self.user = ttk.Entry(frame, width=40)
+        self.user.grid(row=2, column=1, sticky="w")
+        self.user.insert(0, "pistosbo-creator")
+
+        ttk.Label(frame, text="Token:").grid(row=3, column=0, sticky="w")
+        self.token = ttk.Entry(frame, width=48, show="*")
+        self.token.grid(row=3, column=1, sticky="w")
+        self.show = tk.BooleanVar()
+        ttk.Checkbutton(frame, text="Mostrar", variable=self.show, command=self._toggle_token).grid(row=3, column=2)
+
+        self.run_btn = ttk.Button(frame, text="Publicar tudo", command=self.start)
+        self.run_btn.grid(row=4, column=0, columnspan=3, pady=12, sticky="w")
+
+        self.log = scrolledtext.ScrolledText(frame, height=24, state="disabled", wrap=tk.WORD)
+        self.log.grid(row=5, column=0, columnspan=3, sticky="nsew")
+        frame.rowconfigure(5, weight=1)
+        frame.columnconfigure(1, weight=1)
+
+    def _toggle_token(self):
+        self.token.config(show="" if self.show.get() else "*")
+
+    def out(self, text: str):
+        self.log.config(state="normal")
+        self.log.insert(tk.END, text + "\n")
+        self.log.see(tk.END)
+        self.log.config(state="disabled")
+        self.root.update_idletasks()
+
+    def run_cmd(self, args, check=True):
+        self.out("$ " + " ".join(str(a) for a in args))
+        result = subprocess.run(
+            [str(a) for a in args],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            input="",
+        )
+        if result.stdout.strip():
+            self.out(result.stdout.strip())
+        if result.stderr.strip():
+            self.out(result.stderr.strip())
+        if check and result.returncode != 0:
+            raise RuntimeError(f"comando falhou ({result.returncode}): {' '.join(str(a) for a in args)}")
+        return result
+
+    def git(self, *args, check=True):
+        return self.run_cmd([GIT, *args], check=check)
+
+    def approve_credentials(self, user: str, token: str):
+        payload = (
+            "protocol=https\n"
+            "host=github.com\n"
+            f"username={user}\n"
+            f"password={token}\n"
+            "\n"
+        )
+        self.out("$ git credential approve (token não exibido)")
+        result = subprocess.run(
+            [GIT, "credential", "approve"],
+            cwd=ROOT,
+            input=payload,
+            text=True,
+            capture_output=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"falha ao aprovar credencial: {result.stderr.strip()}")
+
+    def finish_merge_if_needed(self):
+        merge_head = self.git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False)
+        if merge_head.returncode != 0:
+            self.out("Sem merge em andamento.")
+            return
+
+        self.out("Merge em andamento detectado. Mantendo README local.")
+        conflict = self.git("diff", "--name-only", "--diff-filter=U", check=False).stdout.strip()
+        if "README.md" in conflict.splitlines():
+            self.git("checkout", "--ours", "--", "README.md")
+            self.git("add", "--", "README.md")
+        self.git("-c", "user.name=Rafael Breviglieri", "-c", "user.email=rafael@local",
+                 "commit", "--no-edit", check=False)
+
+    def publish(self):
+        user = self.user.get().strip()
+        token = self.token.get().strip()
+        if not user or not token:
+            raise RuntimeError("Informe usuário e token.")
+
+        self.out("===> Configurando credenciais")
+        self.approve_credentials(user, token)
+
+        self.out("===> Preparando repositório")
+        self.git("config", "--local", "user.name", "Rafael Breviglieri")
+        self.git("config", "--local", "user.email", "rafael@local")
+        self.git("remote", "remove", "origin", check=False)
+        self.git("remote", "add", "origin", f"https://github.com/{REPO}.git")
+
+        self.out("===> Finalizando merge pendente, se houver")
+        self.finish_merge_if_needed()
+
+        self.out("===> Integrando com o GitHub")
+        self.git("fetch", "origin")
+        self.git("pull", "--no-rebase", "origin", BRANCH_REMOTE, "--allow-unrelated-histories", check=False)
+        self.finish_merge_if_needed()
+
+        self.out("===> Adicionando arquivos pendentes")
+        self.git("add", "-A")
+        staged = self.git("diff", "--cached", "--name-only").stdout.strip()
+        if staged:
+            self.out(f"Arquivos alterados:\n{staged}")
+            self.git("-c", "user.name=Rafael Breviglieri", "-c", "user.email=rafael@local",
+                     "commit", "-m", "Publica MMRota com script de upload e limpeza")
+
+        status = self.git("status", "--porcelain").stdout.strip()
+        if status:
+            raise RuntimeError(f"Arquivos ainda pendentes:\n{status}")
+
+        self.out("===> Enviando código e tags")
+        self.git("push", "-u", "origin", f"{BRANCH_LOCAL}:{BRANCH_REMOTE}")
+        self.git("push", "origin", "--tags")
+
+        self.out("===> Publicando APK")
+        self.publish_release(token)
+
+        self.out("CONCLUÍDO")
+
+    def publish_release(self, token: str):
+        if not APK.exists():
+            raise RuntimeError(f"APK não encontrado: {APK}")
+
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "mmrota-publisher",
+        }
+        api = f"https://api.github.com/repos/{REPO}"
+
+        def request(url, method="GET", data=None, content_type="application/json"):
+            body = None if data is None else (data if isinstance(data, bytes) else data.encode())
+            headers_local = dict(headers)
+            if body is not None:
+                headers_local["Content-Type"] = content_type
+            req = Request(url, data=body, headers=headers_local, method=method)
+            try:
+                with urlopen(req, timeout=60) as response:
+                    return response.read().decode("utf-8", errors="replace")
+            except HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")
+                raise RuntimeError(f"HTTP {exc.code} em {url}: {detail[:500]}") from exc
+
+        release_data = (
+            '{"tag_name":"' + TAG + '","name":"MMRota 1.0.0",'
+            '"body":"Primeira versão - calculadora de ganhos para motoristas de app"}'
+        )
+        releases_url = f"{api}/releases/tags/{TAG}"
+        try:
+            request(releases_url)
+            self.out(f"Release {TAG} já existe.")
+        except RuntimeError:
+            self.out(f"Criando release {TAG}.")
+            request(f"{api}/releases", method="POST", data=release_data)
+
+        upload_url = f"https://uploads.github.com/repos/{REPO}/releases/tags/{TAG}/assets?name={APK.name}"
+        self.out(f"Enviando {APK.name} ({APK.stat().st_size / 1024 / 1024:.1f} MB).")
+        request(upload_url, method="POST", data=APK.read_bytes(),
+                content_type="application/vnd.android.package-archive")
+        self.out(f"Download: https://github.com/{REPO}/releases/download/{TAG}/{APK.name}")
+
+    def start(self):
+        if self.running:
+            return
+        self.running = True
+        self.run_btn.config(state="disabled")
+        self.log.config(state="normal")
+        self.log.delete("1.0", tk.END)
+        self.log.config(state="disabled")
+
+        import threading
+
+        def worker():
+            try:
+                self.publish()
+                messagebox.showinfo("Sucesso", "Código, tags e APK publicados.")
+            except Exception as exc:
+                self.out(f"ERRO: {exc}")
+                messagebox.showerror("Erro", str(exc))
+            finally:
+                self.running = False
+                self.run_btn.config(state="normal")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
