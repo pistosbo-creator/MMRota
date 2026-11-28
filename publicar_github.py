@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Publica o MMRota no GitHub: código, tags e APK via interface Tkinter."""
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import tkinter as tk
+import uuid
 from pathlib import Path
 from tkinter import messagebox, scrolledtext, ttk
 from urllib.error import HTTPError
@@ -15,6 +17,7 @@ ROOT = Path(__file__).resolve().parent
 REPO = "pistosbo-creator/MMRota"
 BRANCH_LOCAL = "master"
 BRANCH_REMOTE = "main"
+COLLABORATOR_TO_REMOVE = "codebuff-team"
 TAG = "v1.0.0"
 APK = ROOT / "MMRota-1.0.0.apk"
 GIT = shutil.which("git") or "git"
@@ -44,8 +47,16 @@ class App:
         self.show = tk.BooleanVar()
         ttk.Checkbutton(frame, text="Mostrar", variable=self.show, command=self._toggle_token).grid(row=3, column=2)
 
-        self.run_btn = ttk.Button(frame, text="Publicar tudo", command=self.start)
-        self.run_btn.grid(row=4, column=0, columnspan=3, pady=12, sticky="w")
+        actions = ttk.Frame(frame)
+        actions.grid(row=4, column=0, columnspan=3, pady=12, sticky="w")
+        self.run_btn = ttk.Button(actions, text="Publicar tudo", command=self.start)
+        self.run_btn.pack(side=tk.LEFT)
+        self.remove_collaborator_btn = ttk.Button(
+            actions,
+            text=f"Remover {COLLABORATOR_TO_REMOVE}",
+            command=self.start_remove_collaborator,
+        )
+        self.remove_collaborator_btn.pack(side=tk.LEFT, padx=(8, 0))
 
         self.log = scrolledtext.ScrolledText(frame, height=24, state="disabled", wrap=tk.WORD)
         self.log.grid(row=5, column=0, columnspan=3, sticky="nsew")
@@ -115,11 +126,15 @@ class App:
         self.git("-c", "user.name=Rafael Breviglieri", "-c", "user.email=rafael@local",
                  "commit", "--no-edit", check=False)
 
-    def publish(self):
+    def get_credentials(self):
         user = self.user.get().strip()
         token = self.token.get().strip()
         if not user or not token:
             raise RuntimeError("Informe usuário e token.")
+        return user, token
+
+    def publish(self):
+        user, token = self.get_credentials()
 
         self.out("===> Configurando credenciais")
         self.approve_credentials(user, token)
@@ -163,50 +178,115 @@ class App:
         if not APK.exists():
             raise RuntimeError(f"APK não encontrado: {APK}")
 
+        api = f"https://api.github.com/repos/{REPO}"
+        release_data = json.dumps({
+            "tag_name": TAG,
+            "name": "MMRota 1.0.0",
+            "body": "Primeira versão - calculadora de ganhos para motoristas de app",
+        })
+        releases_url = f"{api}/releases/tags/{TAG}"
+        try:
+            release = json.loads(self.api_request(token, releases_url))
+            self.out(f"Release {TAG} já existe.")
+        except RuntimeError as exc:
+            if "HTTP 404" not in str(exc):
+                raise
+            self.out(f"Criando release {TAG}.")
+            release = json.loads(self.api_request(token, f"{api}/releases", method="POST", data=release_data))
+
+        release_id = release["id"]
+        assets_url = f"{api}/releases/{release_id}/assets"
+        existing = json.loads(self.api_request(token, assets_url))
+        if any(asset.get("name") == APK.name for asset in existing):
+            self.out(f"{APK.name} já está anexado à release {TAG}.")
+            self.out(f"Download: https://github.com/{REPO}/releases/download/{TAG}/{APK.name}")
+            return
+
+        upload_url = (
+            f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets?name={APK.name}"
+        )
+        self.out(f"Enviando {APK.name} ({APK.stat().st_size / 1024 / 1024:.1f} MB).")
+
+        boundary = uuid.uuid4().hex
+        file_bytes = APK.read_bytes()
+        body = (
+            f"--{boundary}\r\n".encode() +
+            f'Content-Disposition: form-data; name="file"; filename="{APK.name}"\r\n'.encode() +
+            b"Content-Type: application/vnd.android.package-archive\r\n\r\n" +
+            file_bytes + b"\r\n" +
+            f"--{boundary}--\r\n".encode()
+        )
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "mmrota-publisher",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+        }
+        req = Request(upload_url, data=body, headers=headers, method="POST")
+        try:
+            with urlopen(req, timeout=180) as response:
+                response.read()
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"HTTP {exc.code} em {upload_url}: {detail[:500]}") from exc
+        self.out(f"Download: https://github.com/{REPO}/releases/download/{TAG}/{APK.name}")
+
+    def api_request(self, token: str, url: str, method="GET", data=None):
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "mmrota-publisher",
         }
-        api = f"https://api.github.com/repos/{REPO}"
-
-        def request(url, method="GET", data=None, content_type="application/json"):
-            body = None if data is None else (data if isinstance(data, bytes) else data.encode())
-            headers_local = dict(headers)
-            if body is not None:
-                headers_local["Content-Type"] = content_type
-            req = Request(url, data=body, headers=headers_local, method=method)
-            try:
-                with urlopen(req, timeout=60) as response:
-                    return response.read().decode("utf-8", errors="replace")
-            except HTTPError as exc:
-                detail = exc.read().decode("utf-8", errors="replace")
-                raise RuntimeError(f"HTTP {exc.code} em {url}: {detail[:500]}") from exc
-
-        release_data = (
-            '{"tag_name":"' + TAG + '","name":"MMRota 1.0.0",'
-            '"body":"Primeira versão - calculadora de ganhos para motoristas de app"}'
-        )
-        releases_url = f"{api}/releases/tags/{TAG}"
+        body = None if data is None else (data if isinstance(data, bytes) else data.encode())
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        req = Request(url, data=body, headers=headers, method=method)
         try:
-            request(releases_url)
-            self.out(f"Release {TAG} já existe.")
-        except RuntimeError:
-            self.out(f"Criando release {TAG}.")
-            request(f"{api}/releases", method="POST", data=release_data)
+            with urlopen(req, timeout=60) as response:
+                return response.read().decode("utf-8", errors="replace")
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"HTTP {exc.code} em {url}: {detail[:500]}") from exc
 
-        upload_url = f"https://uploads.github.com/repos/{REPO}/releases/tags/{TAG}/assets?name={APK.name}"
-        self.out(f"Enviando {APK.name} ({APK.stat().st_size / 1024 / 1024:.1f} MB).")
-        request(upload_url, method="POST", data=APK.read_bytes(),
-                content_type="application/vnd.android.package-archive")
-        self.out(f"Download: https://github.com/{REPO}/releases/download/{TAG}/{APK.name}")
+    def remove_collaborator(self, token: str):
+        url = f"https://api.github.com/repos/{REPO}/collaborators/{COLLABORATOR_TO_REMOVE}"
+        self.api_request(token, url, method="DELETE")
+        self.out(f"Collaborator {COLLABORATOR_TO_REMOVE} removido do repositório.")
+
+    def start_remove_collaborator(self):
+        if self.running:
+            return
+        if not messagebox.askyesno(
+            "Confirmar",
+            f"Revogar o acesso de {COLLABORATOR_TO_REMOVE} ao repositório {REPO}?",
+        ):
+            return
+
+        try:
+            _, token = self.get_credentials()
+        except RuntimeError as exc:
+            messagebox.showerror("Erro", str(exc))
+            return
+
+        def action():
+            self.out(f"===> Removendo colaborador {COLLABORATOR_TO_REMOVE}")
+            self.remove_collaborator(token)
+            messagebox.showinfo("Sucesso", f"{COLLABORATOR_TO_REMOVE} removido.")
+
+        self.start_worker(action, disable=(self.remove_collaborator_btn,))
 
     def start(self):
         if self.running:
             return
+        self.get_credentials()
+        self.start_worker(self.publish, disable=(self.run_btn,))
+
+    def start_worker(self, action, disable=()):
         self.running = True
-        self.run_btn.config(state="disabled")
+        for button in disable:
+            button.config(state="disabled")
         self.log.config(state="normal")
         self.log.delete("1.0", tk.END)
         self.log.config(state="disabled")
@@ -215,14 +295,14 @@ class App:
 
         def worker():
             try:
-                self.publish()
-                messagebox.showinfo("Sucesso", "Código, tags e APK publicados.")
+                action()
             except Exception as exc:
                 self.out(f"ERRO: {exc}")
                 messagebox.showerror("Erro", str(exc))
             finally:
                 self.running = False
-                self.run_btn.config(state="normal")
+                for button in disable:
+                    button.config(state="normal")
 
         threading.Thread(target=worker, daemon=True).start()
 
