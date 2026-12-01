@@ -39,7 +39,7 @@ object SummaryBuilder {
             totalRides = rides.size,
             acceptedRides = accepted.size,
             rejectedRides = rejected.size,
-            autoRejectedRides = 0,
+            autoRejectedRides = rides.count { it.autoRejected },
             totalDistanceKm = acceptedDistance,
             totalDurationMinutes = acceptedDuration,
             totalGrossEarnings = acceptedEarnings,

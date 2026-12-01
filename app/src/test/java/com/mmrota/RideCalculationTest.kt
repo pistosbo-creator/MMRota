@@ -20,7 +20,8 @@ class RideCalculationTest {
         distance: Double = 10.0,
         minutes: Int = 20,
         earnings: Double = 30.0,
-        rating: Double = 4.9
+        rating: Double = 4.9,
+        pickupDistanceKm: Double = 0.0
     ) = RideOffer(
         id = "1",
         platform = Platform.UBER,
@@ -30,7 +31,8 @@ class RideCalculationTest {
         dropoffLocation = "B",
         estimatedEarnings = earnings,
         passengerRating = rating,
-        passengerName = "Teste"
+        passengerName = "Teste",
+        pickupDistanceKm = pickupDistanceKm
     )
 
     @Test
@@ -60,6 +62,25 @@ class RideCalculationTest {
     }
 
     @Test
+    fun `inclui distancia de embarque no custo e no ganho por km`() {
+        val settings = UserSettings(
+            fuelPricePerLiter = 6.0,
+            vehicleConsumptionKmPerLiter = 10.0,
+            maintenanceCostPerKm = 0.20,
+            depreciationCostPerKm = 0.10
+        )
+        val result = service.calculateRideMetrics(
+            ride(distance = 10.0, pickupDistanceKm = 5.0, earnings = 30.0),
+            settings
+        )
+
+        assertEquals(13.5, result.operationalCosts, 0.0001)
+        assertEquals(16.5, result.netProfit, 0.0001)
+        assertEquals(2.0, result.earningsPerKm, 0.0001)
+        assertEquals(result.earningsPerKm, result.earningsPerTotalKm, 0.0001)
+    }
+
+    @Test
     fun `recusa corrida com ganho por km abaixo do minimo`() {
         // A recusa automática vem desligada por padrão; o teste é da regra.
         val settings = UserSettings(
@@ -68,6 +89,22 @@ class RideCalculationTest {
             minEarningsPerHour = 30.0
         )
         val calculated = service.calculateRideMetrics(ride(distance = 20.0, earnings = 20.0), settings)
+        val (reject, reason) = service.shouldAutoReject(calculated, settings)
+        assertTrue(reject)
+        assertEquals(RejectionReason.LOW_EARNINGS_PER_KM, reason)
+    }
+
+    @Test
+    fun `recusa por ganho por km quando embarque reduz ganho total`() {
+        val settings = UserSettings(
+            autoRejectEnabled = true,
+            minEarningsPerKm = 2.5,
+            minEarningsPerHour = 10.0
+        )
+        val calculated = service.calculateRideMetrics(
+            ride(distance = 10.0, pickupDistanceKm = 5.0, earnings = 30.0),
+            settings
+        )
         val (reject, reason) = service.shouldAutoReject(calculated, settings)
         assertTrue(reject)
         assertEquals(RejectionReason.LOW_EARNINGS_PER_KM, reason)

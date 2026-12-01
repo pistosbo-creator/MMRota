@@ -14,7 +14,7 @@ class RideCalculationService @Inject constructor() {
 
     fun calculateRideMetrics(ride: RideOffer, settings: UserSettings): RideOffer {
         val costPerKm = settings.costPerKm
-        val operationalCosts = ride.distanceKm * costPerKm
+        val operationalCosts = ride.totalDistanceKm * costPerKm
         val netProfit = ride.estimatedEarnings - operationalCosts
 
         return ride.copy(
@@ -30,7 +30,7 @@ class RideCalculationService @Inject constructor() {
         }
 
         // Oferta com distância zero ou muito baixa não é uma corrida real.
-        if (ride.distanceKm < OfferParser.MIN_KM && ride.estimatedDurationMinutes < 1) {
+        if (ride.totalDistanceKm < OfferParser.MIN_KM && ride.estimatedDurationMinutes < 1) {
             return Pair(true, RejectionReason.AUTO_REJECT_FILTER)
         }
 

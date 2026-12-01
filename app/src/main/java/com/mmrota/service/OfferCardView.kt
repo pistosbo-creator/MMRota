@@ -255,7 +255,7 @@ class OfferCardView(private val context: Context) {
         value.text = ride.formattedEarnings
         valueHint.text = String.format(br, "R$ %.0f/h", ride.earningsPerHour)
 
-        perKmValue.text = String.format(br, "R$ %.2f", ride.earningsPerKm)
+        perKmValue.text = String.format(br, "R$ %.2f", ride.earningsPerTotalKm)
         tintChip(perKmChip, accent)
         perHourValue.text = String.format(br, "R$ %.0f", ride.earningsPerHour)
         tintChip(perHourChip, accent)

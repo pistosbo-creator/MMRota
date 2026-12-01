@@ -46,8 +46,9 @@ data class RideOffer(
     val costPerKm: Double = 0.0,
     val operationalCosts: Double = 0.0
 ) {
+    /** R$/km considerando deslocamento até o embarque + viagem. */
     val earningsPerKm: Double
-        get() = if (distanceKm > 0) estimatedEarnings / distanceKm else 0.0
+        get() = if (totalDistanceKm > 0) estimatedEarnings / totalDistanceKm else 0.0
 
     val earningsPerHour: Double
         get() = if (estimatedDurationMinutes > 0) (estimatedEarnings / estimatedDurationMinutes) * 60 else 0.0

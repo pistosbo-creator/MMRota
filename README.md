@@ -74,11 +74,10 @@ Requisitos: JDK 17+ (testado com JDK 21), Android SDK 34, Android 8.0+ (API 26).
 ./gradlew :app:testDebugUnitTest
 ```
 
-34 testes cobrem custo por km, lucro líquido, R$/km, R$/h, as regras de recusa automática
+51 testes cobrem custo por km, lucro líquido, R$/km, R$/h com distância de embarque, regras de recusa automática
 e o parser de ofertas (`OfferParserTest`: valores pt-BR, km, minutos, nota, pacotes por prefixo,
 cartão real com embarque + viagem e gate sem palavra-chave).
 
-Diagnóstico do leitor (o que foi corrigido e o que vem depois): veja **[PLANO.md](PLANO.md)**.
 O card **⚙ Diagnóstico** do overlay tem o botão **Compartilhar log de leitura**.
 
 ## Estrutura
@@ -102,7 +101,7 @@ app/src/main/java/com/mmrota/
 └── ui/main/MainActivity.kt
 ```
 
-Stack: Kotlin 1.9.22 · Jetpack Compose (Material 3) · Room 2.6.1 · Hilt 2.48 · Coroutines/Flow · Navigation Compose · kotlinx.serialization · Gradle 8.6 / AGP 8.4.
+Stack: Kotlin 2.0.21 · Jetpack Compose (BOM 2024.09.03, Material 3) · Room 2.6.1 · Hilt 2.52 · Coroutines/Flow · Navigation Compose · kotlinx.serialization · Gradle 8.7 / AGP 8.6.1.
 
 ## Observações
 
@@ -110,6 +109,6 @@ Stack: Kotlin 1.9.22 · Jetpack Compose (Material 3) · Room 2.6.1 · Hilt 2.48 
 - A leitura real depende do `AccessibilityService` estar habilitado nas configurações do Android; sem isso, só a simulação funciona.
 - O parser é heurístico (texto da tela), então layouts muito diferentes dos apps podem exigir ajuste nas regex de `OfferParser`.
 - Recusa automática/pausa de outros apps (estilo Maxymo) não está incluída — o MMRota calcula e sinaliza, mas quem aceita/recusa é o motorista.
-- Todos os dados ficam no aparelho (Room). Não há conta, login ou envio de dados. O banco está em `version = 2`; `fallbackToDestructiveMigration()` recria as tabelas quando o schema muda (dados locais são perdidos na atualização).
+- Todos os dados ficam no aparelho (Room). Não há conta, login ou envio de dados. O banco está em `version = 4`; `fallbackToDestructiveMigration()` recria as tabelas quando o schema muda (dados locais são perdidos na atualização).
 
 Projeto independente, não afiliado às empresas citadas.
